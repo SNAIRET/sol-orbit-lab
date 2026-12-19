@@ -1,0 +1,313 @@
+.hidden,
+.formula-panel:not(.active), .panel-section { display: none !important }
+#loadingScreen {
+  position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center;
+  width: 100%; height: 100%; max-width: none; max-height: none; margin: 0;
+  border: 0; outline: 0; overflow: hidden; padding: 16px; color: #fff;
+  background: linear-gradient(135deg, #0a0a0f, #1a1a2e 50%, #16213e);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
+}
+#loadingScreen::backdrop { background: transparent }
+#loadingScreen::before {
+  content: ""; position: absolute; inset: 0;
+  background-image:
+      radial-gradient(2px 2px at 20px 30px, rgba(255, 255, 255, 0.8), transparent),
+      radial-gradient(2px 2px at 40px 70px, rgba(255, 255, 255, 0.6), transparent),
+      radial-gradient(1px 1px at 90px 40px, rgba(255, 255, 255, 0.9), transparent),
+      radial-gradient(1px 1px at 130px 80px, rgba(255, 255, 255, 0.7), transparent),
+      radial-gradient(2px 2px at 160px 30px, rgba(255, 255, 255, 0.8), transparent),
+      radial-gradient(1px 1px at 200px 90px, rgba(255, 255, 255, 0.5), transparent),
+      radial-gradient(2px 2px at 250px 50px, rgba(255, 255, 255, 0.9), transparent),
+      radial-gradient(1px 1px at 300px 20px, rgba(255, 255, 255, 0.6), transparent),
+      radial-gradient(1px 1px at 350px 100px, rgba(255, 255, 255, 0.8), transparent),
+      radial-gradient(2px 2px at 400px 60px, rgba(255, 255, 255, 0.7), transparent);
+  background-repeat: repeat;
+  background-size: 450px 150px;
+  animation: twinkle calc(4s / var(--intro-speed, 1)) ease-in-out infinite alternate;
+}
+@keyframes twinkle { from { opacity: .7 } to { opacity: 1 } }
+.loading-content { position: relative; text-align: center }
+.loading-title {
+  font-size: clamp(18px, 4.5vw, 32px); font-weight: 300; margin: 0 0 min(40px, 7vh);
+  letter-spacing: 1px; text-shadow: 0 0 20px #ffffff4d;
+}
+.progress-container { display: grid; place-items: center }
+@media (max-width: 380px) {
+  .loading-title { min-height: 2.4em; display: grid; align-items: center }
+}
+.progress-container > * { grid-area: 1 / 1 }
+/* Each mask reveals one half of the stationary progress ring. */
+.progress-ring-bar {
+  position: relative; width: 110px; height: 110px; margin: 5px;
+  border-radius: 50%; box-shadow: inset 0 0 0 2px #ffffff1a;
+}
+.progress-half { position: absolute; inset: 0 0 0 50%; overflow: hidden }
+.progress-half + .progress-half { inset: 0 50% 0 0 }
+.progress-half span {
+  display: block; position: absolute; inset: 0 0 0 -100%; will-change: transform;
+}
+.progress-half + .progress-half span { inset: 0 -100% 0 0 }
+.progress-half span::before {
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  border: 2px solid #00adff; clip-path: inset(0 50% 0 0);
+}
+.progress-half + .progress-half span::before { clip-path: inset(0 0 0 50%) }
+.progress-text {
+  overflow: hidden; height: 24px; line-height: 24px;
+  font-size: 18px; font-weight: 500; font-variant-numeric: tabular-nums;
+  text-shadow: 0 0 10px #ffffff80;
+}
+.progress-text span { display: block; height: 100%; white-space: pre; will-change: transform }
+@media (prefers-reduced-motion: reduce) {
+  #loadingScreen::before { animation: none }
+}
+#labels button { font-size: var(--size) }
+#labToggle { width: auto; padding: 0 16px; gap: 9px; font-size: 13px }
+#labToggle svg { color: var(--accent) }
+#objects { --slot: clamp(28px, calc(47vh / var(--count)), 49px) }
+#objects .dwarf .mini { filter: sepia(1) saturate(6) hue-rotate(-40deg) }
+#objects :is(#star2,#star3) .mini { box-shadow: 0 0 9px #ff934590 }
+.heading { gap: 10px }
+.heading h1 { margin-right: 6px; max-width: 100%; font-size: clamp(28px,3.35vw,56px) }
+.heading button { border: 1px solid #ffffff3d; width: 38px; height: 38px; pointer-events: auto; margin-top: 9px }
+.heading button:hover { color: var(--accent) }
+#controlPanel, #planetEditorPanel, #orbitInfoPanel, #labNotice {
+  --muted: #b6b4b6;
+  --tint: #ffffff0c;
+  --card: #15161bf2;
+  --ink: #fcfaf7;
+  color: var(--ink);
+  background: linear-gradient(135deg,#ffffff08,transparent 65%), var(--card);
+  backdrop-filter: blur(30px);
+  border: 1px solid var(--line);
+  box-shadow: 0 16px 60px #0006;
+  border-radius: 26px;
+  position: fixed;
+  z-index: 10;
+  right: var(--edge); top: calc(var(--bottom) + 65px);
+  width: min(374px, 100vw - 2 * var(--edge));
+  padding: 22px;
+  max-height: calc(100% - 2 * var(--bottom) - 151px);
+  overflow: auto; overscroll-behavior: contain;
+  font-size: 13px; font-weight: 550;
+  scrollbar-width: thin; scrollbar-color: #8886 transparent;
+}
+#controlPanel { padding-top: 0 }
+#drawerHeader {
+  position: sticky; top: 0; z-index: 1; margin: 0 -22px 20px;
+  background: var(--panel-solid); border-bottom: 1px solid var(--line);
+  display: flex; padding: 10px 9px; align-items: center; gap: 4px;
+}
+#drawerHeader .panel-title { display: none; flex: 1; margin: 0 0 0 13px }
+#controlPanel[data-page=experiments] #drawerHeader .panel-title { display: block }
+#controlPanel[data-page=experiments] .drawerTabs { display: none }
+#controlPanel[data-page=experiments] #drawerHeader { margin-bottom: 14px }
+.drawerTabs { flex: 1; display: flex; gap: 2px }
+.drawerTabs button {
+  flex: 1; flex-direction: column; height: 55px; gap: 4px;
+  font-size: 10px; color: var(--muted); padding: 0 5px;
+  border-radius: 15px; white-space: nowrap;
+}
+.drawerTabs button[aria-pressed=true] { color: var(--accent); background: var(--tint) }
+.panel-close-btn { color: var(--muted); height: 32px; width: 32px; font-size: 14px; flex-shrink: 0 }
+#controlPanel[data-page=experiments] :is(#experiments,#graphs),
+#controlPanel[data-page=display] :is(#display,#layers),
+#controlPanel[data-page=physics] #physics,
+#controlPanel[data-page=clock] #transport { display: block !important }
+.panel-title, .info-title { letter-spacing: -.03em; font-size: 21px; font-weight: 650; margin-bottom: 18px }
+#layers, #graphs { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line) }
+#layers .panel-title, #graphs .panel-title { font-size: 16px; margin-bottom: 12px }
+#container :is(.panel-btn,.formula-tab,select,.panel-input) {
+  background: var(--tint) !important; border: 1px solid var(--line) !important;
+  font: 600 12px Manrope, sans-serif !important; color: var(--ink);
+  padding: 9px 10px !important; border-radius: 12px;
+  min-width: 0; height: auto !important; min-height: 38px; width: auto;
+}
+#container select { background: var(--card) !important; flex: 1; cursor: pointer }
+#container .panel-input { width: 77px; font-variant-numeric: tabular-nums }
+#container button:is(.panel-btn,.formula-tab):enabled:hover { border-color: var(--accent) !important }
+#container button.active {
+  color: var(--accent); background: #ff945414 !important; border-color: #ff945455 !important;
+}
+#container :is(#runScenario,#applyPhysics,#applyKepler,#applyPlanetParams,#stepBtn) {
+  background: var(--accent) !important; color: var(--action-text); font-weight: 750 !important;
+}
+#container :is(#runScenario,#applyPhysics,#applyKepler,#applyPlanetParams,#stepBtn):hover { filter: brightness(1.08) }
+.lab-row, .formula-tabs, .step-tools, .btn-group-3,
+.btn-group, .energy-row, .control-row, .info-header {
+  display: flex; align-items: center; gap: 7px; justify-content: space-between;
+}
+.lab-row + .lab-row, .step-tools, .export-btn { margin-top: 9px }
+#container .export-btn { width: 100%; color: var(--accent) }
+#container :is(.lab-row + .lab-row,.formula-tabs,.btn-group,.btn-group-3) button { flex: 1 }
+#display .btn-group { display: grid; grid-template-columns: 1fr 1fr; flex-shrink: 0; white-space: nowrap }
+#container #display .btn-group button { min-width: max-content }
+#container #runScenario { padding-inline: 17px !important }
+#container #layers .btn-group { display: grid; grid-template-columns: 1fr 1fr }
+#layers .btn-group button { width: 100% }
+#container #stopSimulationBtn { width: 100%; color: #e07765 }
+.control-section { margin-bottom: 16px }
+.control-row, .energy-row { margin-bottom: 8px }
+.control-value, .hud-value, .info-value, .energy-row span:last-child {
+  font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ink);
+}
+.control-label, .info-label, .hud-title, .panel-note, #physics [style*="color: #888"], .simulation-status {
+  color: var(--muted) !important;
+}
+.panel-note, .hud-note { margin-top: 10px; font-size: 12px; line-height: 1.55; color: var(--muted) }
+#keplerStatus:empty { display: none }
+#container .slider { width: 100%; min-width: 0; margin: 0; cursor: pointer; accent-color: var(--accent) }
+#extras { margin-top: 14px }
+#extras label { display: flex; justify-content: space-between; padding: 8px 0; cursor: pointer }
+#extras input {
+  appearance: none; cursor: pointer; border-radius: 20px;
+  background: #68686e; width: 34px; height: 20px; margin: 0;
+}
+#extras input::after {
+  content: ""; display: block; background: white; width: 14px; height: 14px;
+  margin: 3px; border-radius: 50%; transition: transform .18s;
+}
+#extras input:checked { background: var(--accent) }
+#extras input:checked::after { transform: translateX(14px) }
+.formula-card { border-radius: 16px; background: var(--tint); padding: 12px; margin: 14px 0; font-size: 16px }
+#physics .formula-card span, #physics .panel-parameters span[style*="font-weight: bold"] { color: var(--accent) !important }
+#physics #newtonN1, #physics #newtonN2 { padding: 4px !important; min-width: 43px }
+#physics .panel-parameters { overflow-wrap: anywhere }
+#transport .simulation-status { margin: 5px 0 20px }
+#datetime { font-size: 16px; font-variant-numeric: tabular-nums }
+.datetime-separator { margin-inline: 3px; font-weight: 400; color: var(--muted) }
+#rate { color: var(--accent); margin-left: 8px }
+#hud { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 12px 0 }
+.hud-unit { margin-left: 4px }
+.hud-note { grid-column: 1 / -1; margin-top: 0 }
+.info-title { margin: 0 }
+.info-label { border-top: 1px solid var(--line); padding-top: 10px }
+.info-value { margin: 5px 0 12px }
+.info-line { font-weight: 400 }
+.delta-positive { color: #50b694 }
+.delta-negative { color: #eb845e }
+.theme-light .delta-positive { color: #087456 }
+.theme-light .delta-negative, .theme-light #container #stopSimulationBtn { color: #ad3727 }
+#graphs {
+  scroll-margin-top: 53px; margin-top: 14px; padding-top: 12px;
+  --plot-bg: #060d17; --plot-ink: #afc5dd; --plot-grid: #213348;
+  --energy-line: #55cbff; --momentum-line: #ff9975;
+}
+.theme-light #graphs {
+  --plot-bg: #fff; --plot-ink: #4a4540; --plot-grid: #e6e1db;
+  --energy-line: #006e9d; --momentum-line: #b4470b;
+}
+.graph-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 7px }
+#container .graph-buttons .panel-btn { padding-inline: 4px !important }
+.graph-panel { margin-top: 14px }
+.graph-panel canvas {
+  display: block; width: 100%; height: clamp(136px, 21vh, 190px);
+  border-radius: 12px; border: 1px solid var(--line);
+}
+.graph-stats {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px;
+  margin: 12px 0 0; font-size: 13px; font-variant-numeric: tabular-nums;
+}
+.graph-stats span { display: block; font-size: 12px; color: var(--muted); margin-bottom: 3px }
+.graph-stats strong { display: block; font-weight: 650; white-space: nowrap }
+#labNotice {
+  top: auto; bottom: calc(var(--bottom) + 85px); left: 50%; transform: translateX(-50%);
+  text-align: center; padding: 12px 18px; width: max-content; max-width: 90vw; z-index: 50;
+  pointer-events: none;
+}
+@media (min-width: 951px) and (orientation: landscape) {
+  article .heading { max-width: calc(47vw - 205px); flex-wrap: wrap }
+}
+@media (max-width: 1199px) {
+  .heading h1 { font-size: clamp(24px,2.8vw,32px) }
+}
+@media (min-width: 801px) and (max-width: 950px) and (orientation:landscape) {
+  .utilities { gap: 5px }
+  .zoom button { width: 35px }
+}
+@media (min-width: 1251px) and (max-width: 1330px) {
+  .utilities { gap: 5px }
+  #labToggle { padding-inline: 10px }
+}
+@media (max-width: 1250px), (max-aspect-ratio:1/1) {
+  #labToggle span { display: none }
+  #labToggle { width: var(--menu-height); padding: 0 }
+}
+@media (max-width: 1140px) {
+  .heading { gap: 5px }
+  .heading button, #inspect { width: 32px; height: 32px; flex-shrink: 0 }
+}
+@media (max-width: 1110px), (max-aspect-ratio:1/1) {
+  .modes { position: static; transform: none }
+}
+@media (max-width: 950px) {
+  .modes button { padding: 0 12px }
+  .heading { flex-wrap: wrap; max-width: 185px }
+}
+@media (max-width: 800px), (max-aspect-ratio:1/1) {
+  :root { --menu-height: 38px }
+  .utilities { gap: 3px }
+  .modes button { height: 100%; padding-inline: 9px }
+  .brand { font-size: 0 }
+  #objects { --slot: min(calc(84vw / var(--count)),46px) }
+  .heading { max-width: none; flex-wrap: nowrap }
+  .heading h1 { font-size: clamp(20px,6vw,32px); max-width: 49vw }
+  .zoom button, #home { width: 32px; height: 32px }
+  article, .focus article { left: var(--edge) }
+  .heading button, #inspect { width: 30px; height: 30px; margin-top: 0 }
+  .heading svg { width: 16px }
+  .zoom, .focus .zoom { bottom: 30%; flex-direction: column; right: 8px }
+  #home { margin: 0 }
+  #home::before { display: none }
+  .focus .zoom { top: 85px; bottom: auto }
+  #controlPanel, #planetEditorPanel, #orbitInfoPanel {
+    max-height: calc(100% - 172px); width: min(380px,100% - 24px); right: 12px; padding-inline: 16px;
+  }
+  #drawerHeader { margin-inline: -16px }
+  #labNotice { bottom: 98px }
+}
+@media (max-width: 425px) {
+  :root { --menu-height: 34px }
+  .modes button { padding-inline: 7px }
+  .utilities { gap: 2px }
+  .brand { gap: 0 }
+  #languageToggle { font-size: 11px }
+}
+@media (max-width: 380px) {
+  :root { --menu-height: 32px }
+  .graph-stats { font-size: 12px; column-gap: 10px }
+  .modes button { padding: 0 6px }
+  .drawerTabs button { font-size: 9px }
+  #container .lab-row select { padding-inline: 4px !important; font-size: 11px !important }
+}
+@media (max-height:590px) and (orientation:landscape) {
+  .zoom, .focus .zoom { flex-direction: row; bottom: 12px; top: auto }
+  .heading { flex-wrap: wrap; max-width: 165px }
+  .heading h1 { font-size: 23px }
+  .focus .heading h1 { font-size: 22px }
+  #objects { display: flex; flex-direction: column; left: 4px; top: 60px; bottom: 95px; transform: none; overflow: auto; justify-content: start; --slot: 30px }
+  #objects button { flex-shrink: 0 }
+  .focus article { left: 60px }
+}
+
+#orbitInfoPanel { line-height: 1.4 }
+.tooltip-icon { font-size: 10px; color: var(--muted); cursor: help }
+#controlPanel .btn-group-3 button { min-height: 52px }
+#labels button { white-space: nowrap }
+.plot-tabs { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: 32px; margin-bottom: 12px }
+.plot-tabs button { width: 50%; height: 34px; color: var(--muted); font-size: 12px }
+.plot-tabs button[aria-pressed=true] { color: var(--accent); background: var(--tint) }
+
+.focus #followTarget { display: none }
+#followTarget[aria-pressed=true] { color: var(--accent); background: #ff95551f }
+@media (max-width: 350px) {
+  :root { --menu-height: 30px }
+  .modes button { padding: 0 5px }
+  .drawerTabs button { padding: 0 3px }
+}
+@media (max-height: 820px) {
+  #orbitInfoPanel { line-height: 1.32; padding-block: 16px }
+  .info-label { padding-top: 6px }
+  .info-value { margin: 3px 0 7px }
+  #hud { gap: 8px }
+}

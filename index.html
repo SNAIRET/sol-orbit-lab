@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SOL Солнечная система</title>
+    <link rel="icon" href="assets/sol.svg" type="image/svg+xml" sizes="any">
+    <link rel="stylesheet" href="css/atlas.css">
+    <link rel="stylesheet" href="css/panels.css">
+    <script defer src="vendor/three-r128/three.min.js"></script>
+    <script defer src="assets/maps.js"></script>
+    <script defer src="js/language.js"></script>
+    <script defer src="js/physics-utils.js"></script>
+    <script defer src="js/simulation-params.js"></script>
+    <script defer src="js/simulation.js"></script>
+    <script defer src="js/measurements.js"></script>
+    <script defer src="js/preferences.js"></script>
+    <script defer src="js/lab.js"></script>
+    <script defer src="js/atlas-scene.js"></script>
+    <script defer src="js/atlas-controls.js"></script>
+    <script defer src="js/main.js"></script>
+</head>
+<body class="theme-dark">
+    <dialog id="loadingScreen" aria-labelledby="loadingTitle">
+      <div class="loading-content">
+        <h1 class="loading-title" id="loadingTitle" aria-live="polite">Призываем Three.js</h1>
+        <div class="progress-container" role="progressbar" aria-labelledby="loadingTitle" aria-valuenow="0">
+          <div class="progress-ring-bar" aria-hidden="true">
+            <div class="progress-half"><span></span></div>
+            <div class="progress-half"><span></span></div>
+          </div>
+          <div class="progress-text" aria-hidden="true"><span>0%</span></div>
+        </div>
+      </div>
+    </dialog>
+    <main id="sky" aria-label="Интерактивная трёхмерная модель Солнечной системы">
+      <canvas id="stars"></canvas>
+
+      <div id="labels"></div>
+    </main>
+    <header>
+      <div class="brand">
+        <svg width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.6">
+          <g transform="rotate(-37 22 22)">
+            <ellipse cx="22" cy="22" rx="23" ry="9"/>
+            <circle cx="22" cy="22" r="15" stroke-dasharray="55 8 25 6"/>
+            <circle cx="22" cy="22" r="5.5" fill="var(--accent)" stroke="none"/>
+          </g>
+        </svg>SOL
+      </div>
+      <nav class="glass modes" aria-label="Ракурс">
+        <button data-mode="system" data-icon="orbit" aria-pressed="true"><span>Обзор</span></button>
+        <button data-mode="top" data-icon="top"><span>Сверху</span></button>
+        <button data-mode="focus" data-icon="focus"><span>Фокус</span></button>
+      </nav>
+      <div class="utilities">
+        <button class="glass" data-icon="flask" id="labToggle" data-page="experiments" title="Лаборатория"><span>Лаборатория</span></button>
+        <button class="glass" data-icon="more" data-page="display" title="Настройки"></button>
+        <button class="glass" data-icon="info" data-popup="about" title="О проекте"></button>
+        <button class="glass" data-icon="expand" id="full" title="Во весь экран"></button>
+        <button class="glass" type="button" id="languageToggle" title="Switch to English">РУ</button>
+        <button class="glass" type="button" id="themeToggle" title="Включить светлую тему"></button>
+      </div>
+    </header>
+    <nav class="glass" id="objects" aria-label="Солнце и планеты"></nav>
+    <article>
+      <div id="type"></div>
+      <div class="heading">
+        <h1></h1>
+        <button data-icon="arrow" id="inspect" title="Рассмотреть вблизи"></button>
+        <button data-icon="stats" id="details" title="Орбита и сутки"></button>
+        <button data-icon="sliders" id="editTarget" title="Редактировать параметры"></button>
+      </div>
+      <dl></dl>
+    </article>
+    <div class="glass transport">
+      <button id="day" data-page="clock" title="Дата и время"></button>
+      <button id="slower" data-icon="back" title="Замедлить"></button>
+      <button id="play" data-icon="pause" title="Пауза"></button>
+      <button id="faster" data-icon="forward" title="Ускорить"></button>
+      <button id="speedMenu" data-page="clock" aria-label="Скорость модели"><span></span><i data-icon="up"></i></button>
+    </div>
+    <div class="zoom glass">
+      <button id="out" data-icon="minus" title="Отдалить"></button>
+      <button id="in" data-icon="plus" title="Приблизить"></button>
+      <button id="followTarget" data-icon="tracking" aria-pressed="false" title="Следить за выбранным телом"></button>
+      <button id="home" data-icon="reset" title="Сбросить камеру"></button>
+    </div>
+    <section class="glass" id="about" hidden>
+      <h2>О проекте</h2>
+      <p>Эта учебная модель Солнечной системы помогает увидеть, как законы Ньютона и Кеплера описывают движение планет. Наблюдайте за орбитами, меняйте параметры тел и проводите эксперименты в лаборатории.</p>
+      <h3>Управление</h3>
+      <ul>
+        <li>Вращайте сцену мышью или пальцем. Чтобы сдвинуть её, удерживайте правую кнопку мыши. Меняйте масштаб колёсиком или жестом двумя пальцами.</li>
+        <li>Выберите объект на сцене или в списке планет. Двойной щелчок или кнопка «Фокус» откроет крупный план. Кнопка с прицелом включит слежение.</li>
+        <li>Нажмите на день или скорость, чтобы настроить время. Пробел ставит симуляцию на паузу и возобновляет её. На паузе стрелка вправо выполняет один шаг.</li>
+        <li>Кнопка ⋮ открывает настройки физики, вида и времени. В «Лаборатории» можно запустить опыт, изучить графики и сохранить результаты в CSV.</li>
+      </ul>
+      <h3>Особенности модели</h3>
+      <p>В обзоре расстояния сжаты, а размеры тел условны. Чтобы сравнить расстояния, включите «Единый масштаб расстояний» на вкладке «Вид». Время модели указано по Новосибирску (NSK).</p>
+      <p>Карты поверхностей и колец — <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Цвет и освещение меняются при отрисовке.</p>
+    </section>
+    <div id="container">
+        <div id="controlPanel" class="hidden">
+            <div id="drawerHeader">
+              <div class="panel-title">Лаборатория</div>
+              <div class="drawerTabs">
+                <button data-page="physics" data-icon="atom" title="Физика">Физика</button>
+                <button data-page="display" data-icon="layers" title="Вид">Вид</button>
+                <button data-page="clock" data-icon="clock" title="Время">Время</button>
+              </div>
+                <button class="panel-close-btn" id="closeControlPanel" title="Скрыть панель управления">✕</button>
+            </div>
+            <div class="panel-section" id="transport">
+                <div class="panel-title">Управление временем</div>
+                <div id="datetime">
+                    <span id="currentDate">—</span>
+                    <span class="datetime-separator" aria-hidden="true">|</span>
+                    <span id="currentTime">—</span>
+                </div>
+                <div class="simulation-status">
+                    <span class="status-text">Симуляция активна</span>
+                </div>
+                <div class="control-row">
+                    <span class="control-label">Скорость <span id="rate" title="Заданная скорость. При тесном сближении или экстремальной силе расчёт может замедлиться."></span></span>
+                    <span class="control-value" id="speedDisplay">1x</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 8px;">
+                    <input type="range" class="slider" aria-label="Скорость симуляции" id="timeSpeed" min="1" max="1000" step="1" value="1" style="flex: 1;">
+                    <input type="number" id="timeSpeedInput" aria-label="Множитель скорости" class="panel-input" value="1" step="1" min="1" max="1000" style="width: 70px; height: 32px; font-weight: bold;">
+                </div>
+
+                <div class="btn-group-3" style="margin-top: 12px;">
+                    <button class="panel-btn" id="pauseBtn">Пауза</button>
+                    <button class="panel-btn" id="resetBtn">Сброс</button>
+                    <button class="panel-btn" id="realTimeBtn">Реальное время</button>
+                </div>
+
+                <div class="step-tools" hidden>
+                    <select id="stepInterval" aria-label="Шаг по модельному времени">
+                        <option value="1">1 час</option>
+                        <option value="24" selected>1 сутки</option>
+                        <option value="168">7 суток</option>
+                    </select>
+                    <button class="panel-btn" id="stepBtn" title="Продвинуть модель на выбранный интервал">Шаг →</button>
+                </div>
+                <div style="margin-top: 16px;">
+                    <button class="panel-btn" id="stopSimulationBtn">Остановить симуляцию</button>
+                </div>
+            </div>
+
+            <div class="panel-section" id="experiments">
+                <div class="lab-row">
+                    <select id="scenario" aria-label="Готовый опыт">
+                        <option value="axis">Удвоить полуось Земли</option>
+                        <option value="mass">Половина массы Солнца</option>
+                        <option value="escape">Уход Земли с орбиты</option>
+                    </select>
+                    <button id="runScenario" title="Начать заново со сбросом системы и графиков" class="panel-btn">Начать</button>
+                </div>
+                <div class="lab-row">
+                    <button id="saveExperiment" title="Заменить сохранённый опыт в этом браузере" class="panel-btn">Сохранить опыт</button>
+                    <button id="loadExperiment" class="panel-btn" disabled>Восстановить</button>
+                </div>
+                <button class="panel-btn export-btn" data-export>Скачать CSV</button>
+            </div>
+            <div class="panel-section" id="display">
+                <div class="panel-title">Масштаб и вид</div>
+
+                <div class="control-section">
+                    <div class="control-row">
+                        <span class="control-label">Единицы расстояний</span>
+                        <div class="btn-group" style="gap: 6px;">
+                            <button class="panel-btn active" id="unitAU">а.е.</button>
+                            <button class="panel-btn" id="unitKM">км (млн)</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="control-section">
+                    <div class="control-row">
+                        <span class="control-label">Размер планет&nbsp;</span>
+                        <span class="control-value" id="sizeDisplay">1x</span>
+                    </div>
+                    <input type="range" class="slider" id="planetSize" min="1" max="6" step="0.1" value="1">
+                </div>
+
+                <div class="control-section">
+                    <div class="control-row">
+                        <span class="control-label">Размер подписей&nbsp;</span>
+                        <span class="control-value" id="labelSizeDisplay">3x</span>
+                    </div>
+                    <input type="range" class="slider" id="labelSize" min="1" max="6" step="0.1" value="3">
+                </div>
+
+                <div class="control-section">
+                    <div class="control-row">
+                        <span class="control-label">Масштаб векторов</span>
+                        <span class="control-value" id="vectorScaleDisplay">3x</span>
+                    </div>
+                    <input type="range" class="slider" id="vectorScale" min="1" max="6" step="0.1" value="3">
+                </div>
+            </div>
+
+            <div class="panel-section" id="layers">
+                <div class="panel-title">Отображение</div>
+                <div class="btn-group">
+                    <button class="panel-btn active" id="showOrbits" title="Опорные орбиты по заданным элементам">Орбиты</button>
+                    <button class="panel-btn active" id="showLabels">Названия</button>
+                    <button class="panel-btn" id="showTrails" title="Прогноз в поле ближайшей звезды">Прогноз</button>
+                    <button class="panel-btn" id="showGrid">Сетка</button>
+                    <button class="panel-btn" id="showVectors" title="Голубой — скорость, оранжевый — ускорение.">Векторы</button>
+                    <button class="panel-btn" id="toggleCenterOfMass">Центр масс</button>
+                </div>
+                <div id="extras">
+                  <label>Пояс астероидов<input type="checkbox" id="rocks" checked></label>
+                  <label>Звёздный фон<input type="checkbox" id="skybox" checked></label>
+                  <label>Единый масштаб расстояний<input type="checkbox" id="linear"></label>
+                </div>
+            </div>
+
+            <div class="panel-section" id="graphs">
+                <div class="panel-title">Аналитика</div>
+                <div class="graph-buttons">
+                    <button class="panel-btn" id="openEnergyGraph" aria-controls="energyGraphPanel" aria-expanded="false">График энергии</button>
+                    <button class="panel-btn" id="openMomentumGraph" aria-controls="momentumGraphPanel" aria-expanded="false">График импульса</button>
+                </div>
+                <div class="graph-panel" id="energyGraphPanel" role="region" aria-labelledby="openEnergyGraph" hidden>
+                    <div class="plot-tabs" role="group" aria-label="Что показать на графике">
+                        <button data-plot="error" aria-pressed="true">Отклонение</button>
+                        <button data-plot="total" aria-pressed="false">Полная энергия</button>
+                    </div>
+                    <canvas id="energyGraphCanvas" width="328" height="180"></canvas>
+                    <div class="graph-stats">
+                        <div><span>Кинетическая</span><strong id="energyKineticValue">—</strong></div>
+                        <div><span>Потенциальная</span><strong id="energyPotentialValue">—</strong></div>
+                        <div><span>Полная</span><strong id="energyTotalValue">—</strong></div>
+                        <div title="Отклонение от первой точки текущего опыта"><span id="errorLabel">ΔE / |E₀|</span><strong id="energyError">—</strong></div>
+                    </div>
+                </div>
+                <div class="graph-panel" id="momentumGraphPanel" role="region" aria-labelledby="openMomentumGraph" hidden>
+                    <canvas id="momentumGraphCanvas" width="328" height="180"></canvas>
+                    <div class="graph-stats">
+                        <div><span>Модуль</span><strong id="momentumMagnitudeValue">—</strong></div>
+                        <div><span>X</span><strong id="momentumXValue">—</strong></div>
+                        <div><span>Y</span><strong id="momentumYValue">—</strong></div>
+                        <div><span>Z</span><strong id="momentumZValue">—</strong></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel-section" id="physics">
+                <div class="panel-title">Параметры симуляции</div>
+
+                <div class="formula-tabs">
+                    <button class="formula-tab active" data-formula="newton">Ньютон</button>
+                    <button class="formula-tab" data-formula="kepler">Кеплер</button>
+                    <button class="formula-tab" data-formula="energy">Энергия</button>
+                </div>
+
+                <div class="formula-panel active" data-formula-panel="newton">
+
+                <div class="formula-card">
+                    <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
+                        <span style="color: #4fc3f7;">F</span>
+                        <span style="color: #888;">=</span>
+                        <div style="display: inline-flex; flex-direction: column; align-items: center;">
+                            <div style="border-bottom: 1px solid #888; padding-bottom: 4px;">
+                                <span style="color: #4fc3f7;">G</span>
+                                <span style="color: #888;"> · </span>
+                                <span style="color: #ff9800;">M₁</span>
+                                <span style="color: #888;"> · </span>
+                                <span style="color: #8bc34a;">M₂</span>
+                            </div>
+                            <div style="margin-top: 4px;">
+                                <span style="color: #f44336;">r</span><span style="color: #9c27b0; font-size: 14px; vertical-align: super;">n</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="panel-parameters">
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <span style="color: #4fc3f7; font-weight: bold; min-width: 20px;">G</span>
+                        <span style="color: #888;">=</span>
+                        <input type="number" id="newtonG" class="panel-input" value="1.0" step="0.1" min="0.1" max="10" style="width: 70px;">
+                        <span style="color: #888; font-size: 11px;" id="currentG">(текущее: 1.0)</span>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <span style="color: #ff9800; font-weight: bold; min-width: 20px;">M₁</span>
+                        <span style="color: #888;">=</span>
+                        <input type="number" id="newtonM1" class="panel-input" value="1.0" step="0.1" min="0.1" max="10" style="width: 70px;">
+                        <span style="color: #888; font-size: 11px;" id="currentM1">(масса ☉)</span>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <span style="color: #8bc34a; font-weight: bold; min-width: 20px;">M₂</span>
+                        <span style="color: #888;">=</span>
+                        <input type="number" id="newtonM2" class="panel-input" value="1.0" step="0.1" min="0.1" max="10" style="width: 70px;">
+                        <span style="color: #888; font-size: 11px;" id="currentM2">(масса планет)</span>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 10px;">
+                        <span style="color: #f44336; font-weight: bold; min-width: 20px;">r²</span>
+                        <span style="color: #888;">=</span>
+                        <input type="number" id="newtonR2" class="panel-input" value="1.0" step="0.1" min="0.1" max="10" style="width: 70px;">
+                        <span style="color: #888; font-size: 11px;" id="currentR2">(множитель r²)</span>
+                    </div>
+
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span style="color: #9c27b0; font-weight: bold; min-width: 20px;">n</span>
+                        <span style="color: #888;">=</span>
+                        <div style="display: inline-flex; align-items: center; gap: 4px;">
+                            <input type="number" id="newtonN1" class="panel-input" value="2" step="1" min="-10" max="10" style="width: 50px;">
+                            <span style="color: #888;">/</span>
+                            <input type="number" id="newtonN2" class="panel-input" value="1" step="1" min="1" max="10" style="width: 50px;">
+                        </div>
+                        <span style="color: #888; font-size: 11px;" id="currentN">(степень = 2.0)</span>
+                    </div>
+                </div>
+
+                </div>
+
+                <div class="formula-panel" data-formula-panel="kepler">
+                    <div class="formula-card">
+                        <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
+                            <span style="color: #ffca28;">T²</span>
+                            <span style="color: #888;">=</span>
+                            <span style="color: #4fc3f7;">4π²a³ / μ</span>
+                        </div>
+                    </div>
+                    <div class="panel-parameters">
+                        <div class="control-row">
+                            <span class="control-label">Большая полуось, а.е.</span>
+                            <input type="number" id="keplerSemiMajorAxis" class="panel-input" value="1.0" step="0.1" min="0.1" style="width: 90px;">
+                        </div>
+                        <div class="control-row">
+                            <span class="control-label">Период</span>
+                            <span class="control-value" id="keplerPeriodValue">—</span>
+                        </div>
+                        <button class="panel-btn" id="calculateKepler" style="width: 100%; margin-top: 8px;">Рассчитать период</button>
+                        <button class="panel-btn" id="applyKepler" style="width: 100%; margin-top: 8px;">Применить полуось</button>
+                        <div class="panel-note" id="keplerStatus" role="status"></div>
+                    </div>
+                </div>
+
+                <div class="formula-panel" data-formula-panel="energy">
+                    <div class="formula-card">
+                        <div style="display: flex; align-items: center; justify-content: center; gap: 8px;">
+                            <span style="color: #f48fb1;">E</span>
+                            <span style="color: #888;">=</span>
+                            <span style="color: #ffca28;">T</span>
+                            <span style="color: #888;">+</span>
+                            <span style="color: #4fc3f7;">U</span>
+                        </div>
+                    </div>
+                    <div class="panel-parameters">
+                        <button class="panel-btn" id="calculateEnergy" style="width: 100%; margin-bottom: 12px;">Рассчитать энергию</button>
+                        <div class="energy-row">
+                            <span>Кинетическая</span>
+                            <span id="energyKinetic">—</span>
+                        </div>
+                        <div class="energy-row">
+                            <span>Потенциальная</span>
+                            <span id="energyPotential">—</span>
+                        </div>
+                        <div class="energy-row">
+                            <span>Суммарная</span>
+                            <span id="energyTotal">—</span>
+                        </div>
+                        <div class="panel-note" id="energyStatus">Вычисляет энергию всей системы.</div>
+                    </div>
+                </div>
+
+                <div style="font-size: 11px; color: #888; margin: 12px 0 8px 0; font-weight: bold;">Тип звезды</div>
+                <div style="display: flex; gap: 8px; margin-bottom: 12px;">
+                    <button id="starTypeSun" class="panel-btn active" style="flex: 1; font-size: 11px; padding: 8px;">Солнце</button>
+                    <button id="starTypeRedDwarf" class="panel-btn" style="flex: 1; font-size: 11px; padding: 8px;">Красный карлик</button>
+                </div>
+
+                <div style="font-size: 11px; color: #888; margin: 12px 0 8px 0; font-weight: bold;">Количество звезд</div>
+                <div style="display: flex; gap: 6px; margin-bottom: 12px;">
+                    <button id="starCount1" class="panel-btn active" style="flex: 1; font-size: 11px; padding: 8px;">1</button>
+                    <button id="starCount2" class="panel-btn" style="flex: 1; font-size: 11px; padding: 8px;">2</button>
+                    <button id="starCount3" class="panel-btn" style="flex: 1; font-size: 11px; padding: 8px;">3</button>
+                </div>
+
+                <div class="control-section" id="starDistanceControl" style="display: none;">
+                    <div class="control-row">
+                        <span class="control-label">Расстояние между звездами</span>
+                        <span class="control-value" id="starDistanceDisplay">200 px</span>
+                    </div>
+                    <input type="range" class="slider" id="starDistanceSlider" min="50" max="500" step="10" value="200">
+                </div>
+                <button class="panel-btn" id="applyPhysics" style="width: 100%; margin-top: 12px;">Применить изменения</button>
+                </div>
+        </div>
+        <div id="planetEditorPanel" class="hidden">
+            <button class="panel-close-btn" id="closePlanetEditor" title="Закрыть редактор" style="position: absolute; right: 8px; top: 8px;">✕</button>
+            <div class="panel-title" id="planetEditorTitle" style="margin-bottom: 12px;">Редактор планеты</div>
+
+            <div class="control-section">
+                <div class="control-row">
+                    <span class="control-label">Масса</span>
+                    <span class="control-value" id="planetMassDisplay">1.0x</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="range" class="slider" id="planetMassSlider" min="0.1" max="10" step="0.1" value="1" style="flex: 1;">
+                    <input type="number" id="planetMassInput" max="1000" class="panel-input" min="0.1" step="0.1" value="1.0" style="width: 60px;">
+                </div>
+            </div>
+
+            <div class="control-section">
+                <div class="control-row">
+                    <span class="control-label">Скорость</span>
+                    <span class="control-value" id="planetVelocityDisplay">1.0x</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="range" class="slider" id="planetVelocitySlider" min="0.1" max="3" step="0.1" value="1" style="flex: 1;">
+                    <input type="number" id="planetVelocityInput" max="100" class="panel-input" min="0.1" step="0.1" value="1.0" style="width: 60px;">
+                </div>
+            </div>
+
+            <div class="control-section">
+                <div class="control-row">
+                    <span class="control-label">Гравитация</span>
+                    <span class="control-value" id="planetGravityDisplay">1.0x</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="range" class="slider" id="planetGravitySlider" min="0.1" max="5" step="0.1" value="1" style="flex: 1;">
+                    <input type="number" id="planetGravityInput" max="1000" class="panel-input" min="0.1" step="0.1" value="1.0" style="width: 60px;">
+                </div>
+            </div>
+
+            <div class="control-section">
+                <div class="control-row">
+                    <span class="control-label">Размер</span>
+                    <span class="control-value" id="planetSizeDisplay">1.0x</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <input type="range" class="slider" id="planetSizeSlider" min="0.5" max="3" step="0.1" value="1" style="flex: 1;">
+                    <input type="number" id="planetSizeInput" max="10" class="panel-input" min="0.1" step="0.1" value="1.0" style="width: 60px;">
+                </div>
+            </div>
+
+            <button class="panel-btn" id="applyPlanetParams" style="width: 100%; margin-top: 12px;">Применить</button>
+            <button class="panel-btn" id="resetPlanetParams" style="width: 100%; margin-top: 8px; background: rgba(255,107,107,0.2); border-color: rgba(255,107,107,0.5);">Сбросить</button>
+        </div>
+
+        <div id="orbitInfoPanel" class="hidden">
+            <div class="info-header">
+                <span class="info-title">Орбита и время суток</span>
+                <button class="panel-close-btn" id="closeOrbitInfo" title="Скрыть панель">✕</button>
+            </div>
+            <div id="hud">
+                <div>
+                    <div class="hud-title">Прошло</div>
+                    <div class="hud-value" id="simTime">0<span class="hud-unit">дн.</span></div>
+                </div>
+                <div>
+                    <div class="hud-title">Объект</div>
+                    <div class="hud-value" id="selectedTarget">Солнце</div>
+                </div>
+                <div>
+                    <div class="hud-title">До звезды</div>
+                    <div class="hud-value" id="distanceValue">1000<span class="hud-unit">км</span></div>
+                </div>
+                <div>
+                    <div class="hud-title" title="Расстояние от основной звезды до центра масс">Центр масс</div>
+                    <div class="hud-value" id="centerOfMassValue">0<span class="hud-unit">а.е.</span></div>
+                </div>
+                <div class="hud-note" id="distanceUnitNote">1 а.е. ≈ 149 597 871 км</div>
+            </div>
+            <div>
+                <div class="info-label">Длина эллипса (оценка)</div>
+                <div class="info-value" id="ellipseLengthValue">—</div>
+                <div class="info-label">Длительность года (дни)</div>
+                <div class="info-value" id="dayNightSpeedValue">—</div>
+                <div class="info-label">Длительность суток (часы)</div>
+                <div class="info-value" id="dayNightLengthValue">—</div>
+                <div class="info-label">Условное местное время</div>
+                <div class="info-value" id="dayNightStateValue">—</div>
+                <div class="info-label">Условный сезон</div>
+                <div class="info-value" id="seasonValue">—</div>
+            </div>
+        </div>
+        <div id="labNotice" role="status" hidden></div>
+    </div>
+</body>
+</html>
