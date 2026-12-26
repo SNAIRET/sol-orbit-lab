@@ -20,7 +20,7 @@ const starTypes = {
 };
 
 // Orbital angles in degrees, masses in kg, periods in days.
-// Epoch: 2025-01-01 00:00 UTC. Earth uses the Earth–Moon barycenter.
+// Epoch: 2025-01-01 00:00 UTC. Earth approximates the Earth–Moon barycenter.
 // Elements: https://ssd.jpl.nasa.gov/planets/approx_pos.html (Table 1)
 // Rotation periods: https://ssd.jpl.nasa.gov/planets/phys_par.html
 const planetData = {
@@ -76,6 +76,22 @@ const planetData = {
         eccentricity: 0.01670025,
         rotationPeriod: 0.99726968,
         mass: 5.972e24,
+    },
+    // Mean lunar elements with an illustrative initial phase.
+    moon: {
+        name: "Луна",
+        parent: 'earth',
+        radius: 1.36,
+        color: 0xd0cfca,
+        distance: 384400 / 149597870.7 * AU,
+        period: 27.322,
+        inclination: 5.145,
+        ascendingNode: 1,
+        periapsisArgument: 358,
+        trueAnomaly: 300,
+        eccentricity: 0.0549,
+        rotationPeriod: 27.322,
+        mass: 7.346e22,
     },
     mars: {
         name: "Марс",

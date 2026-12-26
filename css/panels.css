@@ -104,8 +104,8 @@
 #controlPanel[data-page=experiments] #drawerHeader { margin-bottom: 14px }
 .drawerTabs { flex: 1; display: flex; gap: 2px }
 .drawerTabs button {
-  flex: 1; flex-direction: column; height: 55px; gap: 4px;
-  font-size: 10px; color: var(--muted); padding: 0 5px;
+  flex: 1; gap: 7px;
+  font-size: 13px; color: var(--muted); padding: 0 5px;
   border-radius: 15px; white-space: nowrap;
 }
 .drawerTabs button[aria-pressed=true] { color: var(--accent); background: var(--tint) }
@@ -197,7 +197,7 @@
   --plot-bg: #fff; --plot-ink: #4a4540; --plot-grid: #e6e1db;
   --energy-line: #006e9d; --momentum-line: #b4470b;
 }
-.graph-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 7px }
+.graph-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px }
 #container .graph-buttons .panel-btn { padding-inline: 4px !important }
 .graph-panel { margin-top: 14px }
 .graph-panel canvas {
@@ -277,7 +277,8 @@
   :root { --menu-height: 32px }
   .graph-stats { font-size: 12px; column-gap: 10px }
   .modes button { padding: 0 6px }
-  .drawerTabs button { font-size: 9px }
+  .drawerTabs button { font-size: 12px; gap: 4px }
+  .drawerTabs svg { width: 16px; height: 16px }
   #container .lab-row select { padding-inline: 4px !important; font-size: 11px !important }
 }
 @media (max-height:590px) and (orientation:landscape) {
@@ -295,7 +296,7 @@
 #controlPanel .btn-group-3 button { min-height: 52px }
 #labels button { white-space: nowrap }
 .plot-tabs { display: flex; padding: 3px; border: 1px solid var(--line); border-radius: 32px; margin-bottom: 12px }
-.plot-tabs button { width: 50%; height: 34px; color: var(--muted); font-size: 12px }
+.plot-tabs button { width: auto; flex: 1; min-width: max-content; padding-inline: 9px; height: 34px; color: var(--muted); font-size: 12px }
 .plot-tabs button[aria-pressed=true] { color: var(--accent); background: var(--tint) }
 
 .focus #followTarget { display: none }
@@ -310,4 +311,30 @@
   .info-label { padding-top: 6px }
   .info-value { margin: 3px 0 7px }
   #hud { gap: 8px }
+}
+
+#container .file-tools button, #container .export-btn, .frame-actions button { gap: 6px }
+#container .file-tools svg, #container .export-btn svg, .frame-actions svg { width: 16px; height: 16px; color: var(--accent) }
+#extras label:has(:disabled) { opacity: .55; cursor: default }
+.frame-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px }
+#container .frame-actions button { flex-direction: column; padding-inline: 4px !important }
+#areaReadout, #frameTools {
+  position: fixed; left: 50%; transform: translateX(-50%); text-align: center;
+  font-size: 12px; font-variant-numeric: tabular-nums;
+}
+#areaReadout {
+  top: calc(var(--bottom) + 65px); padding: 9px 16px; max-width: 90vw; width: max-content;
+  line-height: 1.55; border-radius: 20px; pointer-events: none;
+}
+#areaReadout::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ff9958; box-shadow: 10px 0 #72d7ff; margin-right: 18px }
+#frameTools { display: flex; bottom: var(--bottom); padding: 4px; transition: opacity .24s }
+#frameTools [aria-pressed=true] { color: var(--accent); background: var(--hover) }
+#frameTools.idle { opacity: 0; pointer-events: none }
+.clean :is(header, article, #objects, .transport, .zoom, #container, #about, #areaReadout, #labels) { display: none !important }
+.clean:has(#frameTools.idle) #space { cursor: none }
+#moon .mini { width: 43% }
+@media (max-width: 380px) {
+  #container .file-tools button { padding-inline: 4px !important }
+  #areaReadout { font-size: 11px }
+  #objects { --slot: min(calc(82vw / var(--count)),46px) }
 }

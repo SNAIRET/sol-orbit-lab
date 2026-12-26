@@ -1,5 +1,5 @@
 const english = {
-  "SOL Солнечная система": "SOL Solar System",
+  "SOL - Симуляция солнечной системы": "SOL Solar System",
   "Призываем Three.js": "Summoning Three.js",
   "Включаем гравитацию": "Switching on gravity",
   "Расставляем планеты по местам": "Putting the planets in place",
@@ -17,7 +17,7 @@ const english = {
   "Во весь экран": "Full screen",
   "РУ": "EN",
   "Включить светлую тему": "Switch to light theme",
-  "Солнце и планеты": "Sun and planets",
+  "Звёзды, планеты и Луна": "Stars, planets and Moon",
   "Рассмотреть вблизи": "Take a closer look",
   "Орбита и сутки": "Orbit and day length",
   "Редактировать параметры": "Edit parameters",
@@ -38,7 +38,8 @@ const english = {
   "Кнопка ⋮ открывает настройки физики, вида и времени. В «Лаборатории» можно запустить опыт, изучить графики и сохранить результаты в CSV.": "Use ⋮ to adjust physics, view and time settings. Open the Lab to run an experiment, explore graphs and export results as CSV.",
   "Особенности модели": "About the model",
   "В обзоре расстояния сжаты, а размеры тел условны. Чтобы сравнить расстояния, включите «Единый масштаб расстояний» на вкладке «Вид». Время модели указано по Новосибирску (NSK).": "The overview compresses distances and shows objects at illustrative sizes. To compare distances, enable Uniform distance scale in the View tab. The simulation clock uses Novosibirsk time (NSK).",
-  "Карты поверхностей и колец —": "Surface and ring maps by",
+  "Карта Луны —": "Lunar map by",
+  "Карты планет и колец —": "Planet and ring maps by",
   ". Цвет и освещение меняются при отрисовке.": ". Colors and lighting are adjusted during rendering.",
   "Физика": "Physics",
   "Вид": "View",
@@ -80,7 +81,7 @@ const english = {
   "Опорные орбиты по заданным элементам": "Reference orbits from the specified elements",
   "Орбиты": "Orbits",
   "Названия": "Labels",
-  "Прогноз в поле ближайшей звезды": "Predicted trajectory around the nearest star",
+  "Прогноз движения вокруг ближайшей звезды или Земли для Луны": "Prediction around the nearest star, or Earth for the Moon",
   "Прогноз": "Prediction",
   "Сетка": "Grid",
   "Голубой — скорость, оранжевый — ускорение.": "Blue shows velocity, orange shows acceleration.",
@@ -90,8 +91,45 @@ const english = {
   "Звёздный фон": "Star field",
   "Единый масштаб расстояний": "Uniform distance scale",
   "Аналитика": "Analysis",
-  "График энергии": "Energy graph",
-  "График импульса": "Momentum graph",
+  "Импульс": "Momentum",
+  "Движение": "Motion",
+  "Файл опыта некорректен. Текущий опыт сохранён без изменений.": "Invalid experiment file. The current experiment is unchanged.",
+  "Без панелей": "Hide UI",
+  "Скрыть интерфейс (H)": "Hide interface (H)",
+  "Кинорежим": "Cinema",
+  "Кинорежим (C)": "Cinematic mode (C)",
+  "Снимок": "Snapshot",
+  "Снимок PNG": "Save PNG",
+  "Снимок PNG (P)": "Save PNG (P)",
+  "Не удалось сохранить снимок.": "Could not save the snapshot.",
+  "Вернуть интерфейс": "Show interface",
+  "H скрывает интерфейс, C включает плавный облёт, P сохраняет снимок без панелей. Нажмите Esc или коснитесь сцены, чтобы вернуть управление.": "H hides the interface, C starts a camera orbit and P saves a clean snapshot. Press Esc or tap the scene to bring back the controls.",
+  "Орбита Луны в обзоре увеличена. Начальная фаза условна. «Обитаемая зона» показывает примерный диапазон для одной звезды солнечной светимости. Цветные секторы показывают второй закон Кеплера на мгновенном эллипсе.": "The lunar orbit is enlarged in the overview. Its starting phase is illustrative. The habitable zone assumes a single star of solar luminosity. Colored sectors show Kepler’s second law on the instantaneous orbital ellipse.",
+  "Спутник Земли": "Earth’s satellite",
+  "Луна": "Moon",
+  "До Земли": "To Earth",
+  "Нет замкнутой орбиты вокруг Земли": "No closed orbit around Earth",
+  "Период обращения (дни)": "Orbital period (days)",
+  "Для расчёта орбиты вокруг звезды выберите планету.": "Select a planet to calculate an orbit around a star.",
+  "Земля и Луна": "Earth and Moon",
+  "Равные площади": "Equal areas",
+  "Круговая скорость": "Circular speed",
+  "Скорость убегания": "Escape speed",
+  "Остановить Землю": "Stop Earth",
+  "Без притяжения Солнца": "No solar gravity",
+  "Прецессия орбиты": "Orbital precession",
+  "Двойная звезда": "Binary star",
+  "Три звезды": "Triple star",
+  "Экспорт JSON": "Export JSON",
+  "Импорт JSON": "Import JSON",
+  "История траекторий": "Past trajectories",
+  "Обитаемая зона": "Habitable zone",
+  "Второй закон Кеплера": "Kepler’s second law",
+  "Выберите тело с замкнутой орбитой при n = 2.": "Select a body with a closed orbit at n = 2.",
+  "Расстояние": "Distance",
+  "Относительно": "Relative to",
+  "Текущее значение": "Current value",
+  "км/с": "km/s",
   "Параметры симуляции": "Simulation settings",
   "Ньютон": "Newton",
   "Кеплер": "Kepler",
@@ -280,14 +318,13 @@ function initLanguage() {
     } catch {}
     apply();
     button.onclick = () => {
+        getCachedElement('labNotice').hidden = true;
         language = language === 'ru' ? 'en' : 'ru';
         try { localStorage.setItem('solar-system-language', language); } catch {}
         apply();
         updateDistanceUnitNote();
-        updateHUD();
-        updateOrbitInfoUI(true);
-        if (energyGraphVisible) { updateEnergyPanelStats(); drawEnergyGraph(); }
-        if (momentumGraphVisible) { updateMomentumPanelStats(); drawMomentumGraph(); }
+        updateHUD(true);
+        refreshGraph();
         invalidateScene();
     };
 }

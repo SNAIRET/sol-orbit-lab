@@ -15,15 +15,18 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   const vector = (x, y, z) => new THREE.Vector3(x, y, z);
   const sizes = {
     sun:[55,0,0], mercury:[10,182,0], venus:[19,214,.07], earth:[24,296,.38],
-    mars:[15,376,.38], jupiter:[64,568,-.14], saturn:[55,705,.31],
+    moon:[6.55,58,.035], mars:[15,376,.38], jupiter:[64,568,-.14], saturn:[55,705,.31],
     uranus:[30,817,1.37], neptune:[29,925,-.34]
   };
   const view = {
     mode:'system', selected:0, yaw:0, pitch:.34, zoom:1, panX:0, panY:0,
-    rocks:true, linear:false
+    rocks:true, linear:false, habitable:false, history:false, areas:false
   };
   const invalidate = invalidateScene;
   const textures = {};
+  function textureSource(key) {
+    return surfaceMaps[key === 'earth' ? 'earth_daymap' : key];
+  }
   const manager = new THREE.LoadingManager();
   manager.onProgress = (_, loaded, total) => onTextureProgress(loaded / total);
   const ready = new Promise((resolve, reject) => {
@@ -33,7 +36,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   const loader = new THREE.TextureLoader(manager);
   function map(key) {
     if (!textures[key]) {
-      const texture = loader.load(surfaceMaps[key], () => invalidate());
+      const texture = loader.load(textureSource(key), () => invalidate());
       texture.wrapS = THREE.RepeatWrapping;
       texture.anisotropy = 4;
       textures[key] = texture;
@@ -41,13 +44,15 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     return textures[key];
   }
 
+  const smallSphere = new THREE.SphereGeometry(1, 32, 20);
+  const mediumSphere = new THREE.SphereGeometry(1, 56, 36);
   const sphere = new THREE.SphereGeometry(1, 128, 80);
   function globe(key) {
     return new THREE.Mesh(sphere, new THREE.ShaderMaterial({
       defines: { [key.toUpperCase()]: 1 },
       uniforms: {
         shadowMapRing: { value: key === 'saturn' ? map('saturn_ring_alpha') : null },
-        surface: { value: map(key === 'earth' ? 'earth_daymap' : key) },
+        surface: { value: map(key) },
         night: { value: key === 'earth' ? map('earth_nightmap') : null },
         clouds: { value: key === 'earth' ? map('earth_clouds') : null },
         dwarf: {value: false}, light: { value: vector(0, 0, 1) }
@@ -184,6 +189,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   const overlays = new THREE.Group();
   overlays.add(gridHelper, centerOfMassMarker);
   system.add(overlays);
+  const study = createStudyLayers(overlays, behindBodies);
   function createBody(key) {
     const texture = key.startsWith('star') ? 'sun' : key;
     const [radius, a, tilt] = sizes[texture];
@@ -200,9 +206,9 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     button.id = key;
     const img = document.createElement('div');
     img.className = 'mini';
-    img.style.backgroundImage = 'url('+surfaceMaps[key === 'earth' ? 'earth_daymap' : texture]+')';
+    img.style.backgroundImage = 'url('+textureSource(texture)+')';
     button.append(img);
-    const b = {key, mesh, group, radius, a, label, button};
+    const b = {key, mesh, group, radius, a, label, button, screen: {x:0, y:0, z:0, r:0}};
     label.onclick = button.onclick = () => chooseBody(b.source);
     return b;
   }
@@ -218,7 +224,10 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     const dock = document.querySelector('#objects');
     dock.replaceChildren();
     labels.replaceChildren();
-    for (const b of bodies) b.group.visible = false;
+    for (const b of bodies) {
+      b.group.visible = false;
+      if (b.track) b.track.visible = false;
+    }
     bodies.length = 0;
     for (const source of planets) {
       const data = source.userData;
@@ -237,11 +246,13 @@ function createAtlasScene(chooseBody, onTextureProgress) {
 
   function projectLine(b, key, line, factor, active) {
     if (!line || !line.visible || !overlays.visible) return;
-    if (line.parent !== overlays) overlays.add(line);
+    if (line.parent !== overlays) {
+      overlays.add(line);
+      line.material.depthWrite = false;
+      if (key === 'orbit') line.material.onBeforeCompile = behindBodies;
+    }
     line.scale.setScalar(factor);
-    line.material.depthWrite = false;
     if (key === 'orbit') {
-      line.material.onBeforeCompile = behindBodies;
       line.material.color.setHex(active ? 0xff904b : 0xbec4d0);
       line.material.opacity = active ? .8 : .28;
     } else {
@@ -337,8 +348,17 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   function orbitScale(body) {
     return !body.a || view.linear ? 1 : body.a/planetData[body.key].distance;
   }
-  function projectPosition(body,star,result) {
-    return result.copy(body.source.position).sub(star.position).multiplyScalar(orbitScale(body)).add(star.position);
+  const origin = vector();
+  function projectPosition(body, result) {
+    const center = body.a ? orbitCenter(body.source) : body.source;
+    origin.copy(center.position);
+    if (body.data.parent && !view.linear) {
+      const parent = cache.get(body.data.parent);
+      const star = getNearestStar(parent.source);
+      origin.sub(star.position).multiplyScalar(orbitScale(parent)).add(star.position);
+    }
+    result.copy(body.source.position).sub(center.position).multiplyScalar(orbitScale(body)).add(origin);
+    return center;
   }
   function render() {
     const focus = view.mode === 'focus', top = view.mode === 'top';
@@ -348,16 +368,17 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       : Math.min(width/(mobile ? 1310 : 1440),height/840);
     const body = bodies[view.selected];
     const focusWidth = width*(mobile ? .84 : .54);
-    const focusHeight = mobile ? Math.max(75,height-465) : height*.63;
+    const focusHeight = view.clean ? height*.82 : mobile ? Math.max(75,height-465) : height*.63;
     const radius = body.key === 'saturn' ? Math.min(focusWidth*.218,focusHeight*.39)
       : Math.min(focusWidth*.43,focusHeight*.48);
     scale = view.zoom*(focus ? Math.max(40,radius)/body.radius : base);
     system.scale.setScalar(scale);
     centerY = view.follow ? 0 : mobile ? (focus ? 150 : 85) : 12;
-    system.position.set(focus && !mobile ? width*.16 : 0,centerY,0);
+    if (view.clean) centerY = 0;
+    system.position.set(focus && !mobile && !view.clean ? width*.16 : 0,centerY,0);
     if (view.follow) {
-      const star = body.a ? getNearestStar(body.source) : body.source;
-      projectPosition(body,star,v).applyEuler(system.rotation).multiplyScalar(scale);
+      projectPosition(body,v);
+      v.applyEuler(system.rotation).multiplyScalar(scale);
       system.position.sub(v);
     }
     if (flight) {
@@ -374,7 +395,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     belt.rotation.y = -currentTime*tau/1640;
     belt.position.copy(planets[0].position);
     belt.scale.setScalar(view.linear ? AU*2.7/459 : 1);
-    const names = showLabels && !focus;
+    const names = showLabels && !focus && !view.clean;
     for (const [i,b] of bodies.entries()) {
       const {key, data, mesh, group, label, source} = b;
       const active = i === view.selected;
@@ -382,10 +403,20 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       group.visible = !focus || active;
       if (!group.visible) continue;
       const factor = orbitScale(b);
-      const star = b.a ? getNearestStar(source) : source;
+      const center = projectPosition(b,group.position);
+      const star = data.parent ? getNearestStar(source) : center;
+      if (active) study.updateLayers(view,b,factor,origin);
       if (focus) group.position.setScalar(0);
-      else projectPosition(b,star,group.position);
-      const size = focus ? b.radius : b.radius*planetSizeScale*(data.sizeScale ?? 1)*(view.linear ? .68 : 1);
+      else {
+        if (data.predefinedOrbit?.visible) data.predefinedOrbit.position.copy(origin);
+        if (data.dynamicOrbit?.visible) data.dynamicOrbit.position.copy(origin);
+        study.updateTrack(b,view.history,active,factor,origin);
+      }
+      const earthPair = key === 'earth' || key === 'moon';
+      const linearSize = earthPair ? Math.min(.68, Math.max(.005, 2.04 / view.zoom)) : .68;
+      const size = focus ? b.radius : b.radius*planetSizeScale*(data.sizeScale ?? 1)*(view.linear ? linearSize : 1);
+      const pixelRadius = size * scale * renderer.getPixelRatio();
+      mesh.geometry = focus || pixelRadius > 90 ? sphere : pixelRadius > 24 ? mediumSphere : smallSphere;
       group.scale.setScalar(size);
       if (key === 'saturn') group.rotation.x = focus ? 0 : .45;
       if (!b.a) {
@@ -415,7 +446,10 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       } else {
         v.copy(group.position).applyEuler(system.rotation);
         const x = width/2+system.position.x+v.x*scale, y = height/2-system.position.y-v.y*scale;
-        b.screen = {x,y,z:v.z,r:size*scale};
+        b.screen.x = x;
+        b.screen.y = y;
+        b.screen.z = v.z;
+        b.screen.r = size * scale;
         light.subVectors(star.position,source.position).applyEuler(system.rotation).normalize();
         light.set(light.x-.16,light.y+.43,.34+light.z*.28).normalize();
       }
@@ -424,7 +458,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     renderer.render(scene, camera);
   }
   const panels = ['.brand','.modes','.utilities','#objects','article','.transport','.zoom',
-    '#controlPanel','#planetEditorPanel','#orbitInfoPanel','#about'].map(s => document.querySelector(s));
+    '#controlPanel','#planetEditorPanel','#orbitInfoPanel','#about','#areaReadout'].map(s => document.querySelector(s));
   const observer = new ResizeObserver(() => { blockers = null; invalidate() });
   panels.forEach(el => observer.observe(el));
   let currentFont;
@@ -443,6 +477,13 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     for (let i=0; i<bodies.length; i++) {
       const b = bodies[(i+view.selected)%bodies.length];
       const {x,y,r} = b.screen;
+      if (b.data.parent && view.linear && b.source !== selectedPlanet) {
+        const parent = cache.get(b.data.parent).screen;
+        if (Math.hypot(x-parent.x, y-parent.y) < parent.r + r + 6) {
+          b.label.hidden = true;
+          continue;
+        }
+      }
       const w = b.label.textContent.length*font*.33+9;
       const space = r*(b.key === 'saturn'? (view.mode === 'top' ? 2.35 : 1.37) : 1) + (mobile?0:5);
       let visible = false;
@@ -461,8 +502,12 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   function hit(x,y) {
     if (view.mode === 'focus') return -1;
     let found = -1, z = -Infinity;
-    bodies.forEach(({screen:s}, i) => {
-      if (s && s.z>z && Math.hypot(x-s.x,y-s.y)<Math.max(13,s.r)) {
+    bodies.forEach(({screen:s, data}, i) => {
+      if (view.linear && data.parent) {
+        const parent = cache.get(data.parent).screen;
+        if (Math.hypot(s.x-parent.x, s.y-parent.y) < parent.r + s.r) return;
+      }
+      if (s.z>z && Math.hypot(x-s.x,y-s.y)<Math.max(13,s.r)) {
         z = s.z;
         found = i;
       }
@@ -470,5 +515,18 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     return found;
   }
   function defaultPitch() { return mobile ? .76 : .353 }
-  return {bodies, view, canvas, catalog, updateNames, render, hit, invalidate, defaultPitch, ready, moveCamera};
+  function captureFrame() {
+    const image = document.createElement('canvas');
+    image.width = canvas.width;
+    image.height = canvas.height;
+    const ctx = image.getContext('2d');
+    ctx.fillStyle = getComputedStyle(document.documentElement).backgroundColor;
+    ctx.fillRect(0, 0, image.width, image.height);
+    const stars = document.getElementById('stars');
+    if (!stars.hidden) ctx.drawImage(stars, 0, 0);
+    renderer.render(scene, camera);
+    ctx.drawImage(canvas, 0, 0);
+    return new Promise(resolve => image.toBlob(resolve, 'image/png'));
+  }
+  return {bodies, view, canvas, catalog, updateNames, render, hit, invalidate, defaultPitch, ready, moveCamera, captureFrame};
 }

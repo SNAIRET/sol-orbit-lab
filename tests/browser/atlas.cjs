@@ -31,14 +31,14 @@ async function check(page) {
     assert.equal(progress.at(-1), 100);
     await click('#play');
     assert.equal(await page.textContent('#day'), 'День 1');
-    assert.equal(await page.title(), 'SOL Солнечная система');
+    assert.equal(await page.title(), 'SOL - Симуляция солнечной системы');
     assert.ok(await page.evaluate(async () => {
         const icon = new Image();
         icon.src = document.querySelector('link[rel=icon]').href;
         await icon.decode();
         return icon.naturalWidth > 0;
     }));
-    assert.ok(await page.evaluate(() => isPaused && atlasUI && planets.length === 9));
+    assert.ok(await page.evaluate(() => isPaused && atlasUI && planets.length === 10));
     const earthLabel = page.locator('#labels').getByText('Земля', {exact:true});
     const beforeFlight = await earthLabel.evaluate(el => parseFloat(el.style.left));
     await click('#earth');
@@ -122,7 +122,7 @@ async function check(page) {
     assert.equal(await page.isVisible('#energyGraphPanel'), false);
     assert.ok(await page.isVisible('#graphs #momentumGraphPanel'));
     const download = page.waitForEvent('download');
-    await click('#experiments [data-export]');
+    await click('#graphs [data-export]');
     const file = await download;
     assert.match(file.suggestedFilename(), /\.csv$/);
     const rows = readFileSync(await file.path(),'utf8').trim().split(/\r?\n/);
@@ -136,6 +136,7 @@ async function check(page) {
     await panel('clock');
     await click('#resetBtn');
     await click('#realTimeBtn');
+    assert.equal(await page.textContent('#rate'), '1:1');
     assert.equal(await page.isDisabled('#timeSpeed'),true);
     await click('#realTimeBtn');
     await click('#stopSimulationBtn');
@@ -167,7 +168,7 @@ async function check(page) {
     await panel('physics');
     await click('#starTypeRedDwarf');
     await click('#starCount2');
-    assert.equal(await page.locator('#objects button').count(),10);
+    assert.equal(await page.locator('#objects button').count(),11);
     await click('#starCount3');
     await click('#star3');
     await click('#editTarget');
@@ -216,7 +217,7 @@ async function check(page) {
     await click('#closeOrbitInfo');
     await click('#labToggle');
     await click('#runScenario');
-    assert.ok(await page.evaluate(()=>isPaused && planets.length === 9));
+    assert.ok(await page.evaluate(()=>isPaused && planets.length === 10));
     assert.equal(await page.locator('#sky canvas#space').count(), 1);
     await click('[data-mode=top]');
     await page.reload();
@@ -228,6 +229,104 @@ async function check(page) {
     assert.ok(await page.isVisible('#orbitInfoPanel'));
     await click('#closeOrbitInfo');
     assert.equal(await page.isVisible('#orbitInfoPanel'), false);
+    await click('#play');
+    await click('#moon');
+    assert.deepEqual(await page.evaluate(async () => {
+        const image = new Image();
+        image.src = surfaceMaps.moon;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+    }), [2048, 1024]);
+    await click('#details');
+    assert.equal(await page.textContent('#distanceTitle'), 'До Земли');
+    await click('#closeOrbitInfo');
+    await click('#languageToggle');
+    assert.equal(await page.textContent('article h1'), 'Moon');
+    await click('#languageToggle');
+    await settings();
+    await click('#habitable');
+    assert.ok(await page.evaluate(() => atlasUI.view.linear && atlasUI.view.habitable));
+    await click('#linear');
+    assert.equal(await page.isChecked('#habitable'), false);
+    await click('#cinema');
+    const yaw = await page.evaluate(() => atlasUI.view.yaw);
+    await page.waitForFunction(old => atlasUI.view.yaw > old, yaw);
+    assert.ok(!await page.isVisible('header') && await page.isVisible('#leaveFrame'));
+    await click('#leaveFrame');
+    await page.keyboard.press('h');
+    assert.ok(!await page.isVisible('#objects'));
+    const png = page.waitForEvent('download');
+    await page.keyboard.press('p');
+    const snapshot = readFileSync(await (await png).path());
+    assert.equal(snapshot.toString('hex',0,8), '89504e470d0a1a0a');
+    assert.ok(snapshot.length > 10000);
+    await page.keyboard.press('Escape');
+    assert.ok(await page.isVisible('header'));
+    await page.setViewportSize({width:1366,height:840});
+    const scenarioKeys = ['binary','triple','noSun','precession','stop','circular','parabolic','moon','kepler'];
+    for (const key of scenarioKeys) {
+        await click('#labToggle');
+        await page.selectOption('#scenario', key);
+        await click('#runScenario');
+        const state = await page.evaluate(() => {
+            const planet = planets.find(b => b.userData.key === 'earth');
+            const speed = measureMotion(calculateSystemMomentum()).earth.speed;
+            const orbit = calculateOrbitEllipse(planet);
+            const {mu} = getOrbitalMu(planets[0].userData, planet.userData);
+            const ratio = speed / (Math.sqrt(mu / planet.position.distanceTo(planets[0].position))
+                * METERS_PER_PIXEL / TIME_UNIT_TO_DAYS / 86400000);
+            advanceOneStep();
+            return {count:currentStarCount, gravity:planets[0].userData.gravityScale,
+                speed, ratio, eccentricity:orbit?.eccentricity, exponent:DISTANCE_EXPONENT,
+                valid:validExperiment(captureExperiment()), running:!isPaused, days:currentTime,
+                history:atlasUI.view.history, areas:atlasUI.view.areas};
+        });
+        assert.ok(state.valid && !state.running && state.history && state.days > 0, key);
+        if (key === 'binary') assert.equal(state.count, 2);
+        if (key === 'triple') assert.equal(state.count, 3);
+        if (key === 'noSun') assert.equal(state.gravity, 0);
+        if (key === 'precession') assert.equal(state.exponent, 1.8);
+        if (key === 'stop') assert.ok(state.speed < 1e-10);
+        if (key === 'circular') assert.ok(state.eccentricity < 1e-10);
+        if (key === 'parabolic') assert.ok(Math.abs(state.ratio - Math.SQRT2) < 1e-10);
+        if (key === 'moon') assert.equal(await page.evaluate(() => atlasUI.view.follow), true);
+        if (key === 'kepler') assert.ok(state.areas && state.eccentricity > .45);
+    }
+    await page.waitForSelector('#areaReadout:visible');
+    assert.match(await page.textContent('#areaReadout'), /S₁ = S₂/);
+    await click('#labToggle');
+    await click('#openEnergyGraph');
+    for (const f of ['kinetic','potential']) await click('[data-plot='+f+']');
+    await click('#openMomentumGraph');
+    for (const f of ['px','py','pz']) await click('[data-plot='+f+']');
+    await click('#openOrbitGraph');
+    await click('[data-plot=distance]');
+    await click('#moon');
+    assert.equal(await page.textContent('#orbitObject'), 'Луна');
+    assert.match(await page.textContent('#orbitReference'), /Земля/);
+    await click('[data-plot=speed]');
+    assert.match(await page.textContent('#orbitValue'), /км\/с/);
+    const saveFile = page.waitForEvent('download');
+    await click('#exportExperiment');
+    const saved = JSON.parse(readFileSync(await (await saveFile).path(),'utf8'));
+    const upload = state => page.setInputFiles('#experimentFile', {
+        name:'test.json', mimeType:'application/json', buffer:Buffer.from(JSON.stringify(state))
+    });
+    await upload({...saved, physics:{...saved.physics,unexpected:3}});
+    await page.waitForFunction(() => document.querySelector('#labNotice').textContent.includes('некорректен'));
+    assert.deepEqual(await page.evaluate(() => captureExperiment().bodies), saved.bodies);
+    await page.evaluate(() => advanceOneStep());
+    await upload(saved);
+    await page.waitForFunction(t => currentTime === t, saved.time);
+    const recovered = await page.evaluate(() => captureExperiment());
+    for (const key of ['bodies','physics','view','selected','camera']) assert.deepEqual(recovered[key], saved[key]);
+    const legacy = {...saved, selected:'earth', bodies:saved.bodies.filter(b => b.key !== 'moon')};
+    delete legacy.version;
+    delete legacy.camera;
+    await upload(legacy);
+    await page.waitForFunction(() => selectedPlanet.userData.key === 'earth');
+    assert.ok(await page.evaluate(() => validExperiment(captureExperiment()) && planets.length === 10));
+    console.log('SOL 1.1: сценарии, слои, кинорежим, PNG, графики, JSON и прежние опыты пройдены');
     assert.deepEqual(errors,[]);
     console.log('Мобильный экран, запоминание камеры и панель орбиты проверены');
 }

@@ -3,12 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SOL Солнечная система</title>
+    <title>SOL - Симуляция солнечной системы</title>
     <link rel="icon" href="assets/sol.svg" type="image/svg+xml" sizes="any">
     <link rel="stylesheet" href="css/atlas.css">
     <link rel="stylesheet" href="css/panels.css">
     <script defer src="vendor/three-r128/three.min.js"></script>
     <script defer src="assets/maps.js"></script>
+    <script defer src="assets/moon.js"></script>
     <script defer src="js/language.js"></script>
     <script defer src="js/physics-utils.js"></script>
     <script defer src="js/simulation-params.js"></script>
@@ -16,6 +17,7 @@
     <script defer src="js/measurements.js"></script>
     <script defer src="js/preferences.js"></script>
     <script defer src="js/lab.js"></script>
+    <script defer src="js/atlas-layers.js"></script>
     <script defer src="js/atlas-scene.js"></script>
     <script defer src="js/atlas-controls.js"></script>
     <script defer src="js/main.js"></script>
@@ -38,6 +40,12 @@
 
       <div id="labels"></div>
     </main>
+    <output class="glass" id="areaReadout" hidden></output>
+    <div id="frameTools" class="glass" hidden>
+      <button id="leaveFrame" data-icon="return" title="Вернуть интерфейс"></button>
+      <button id="orbitCamera" data-icon="film" title="Кинорежим" aria-pressed="false"></button>
+      <button id="takeFrame" data-icon="camera" title="Снимок PNG"></button>
+    </div>
     <header>
       <div class="brand">
         <svg width="44" height="44" viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="1.6">
@@ -62,7 +70,7 @@
         <button class="glass" type="button" id="themeToggle" title="Включить светлую тему"></button>
       </div>
     </header>
-    <nav class="glass" id="objects" aria-label="Солнце и планеты"></nav>
+    <nav class="glass" id="objects" aria-label="Звёзды, планеты и Луна"></nav>
     <article>
       <div id="type"></div>
       <div class="heading">
@@ -95,10 +103,13 @@
         <li>Выберите объект на сцене или в списке планет. Двойной щелчок или кнопка «Фокус» откроет крупный план. Кнопка с прицелом включит слежение.</li>
         <li>Нажмите на день или скорость, чтобы настроить время. Пробел ставит симуляцию на паузу и возобновляет её. На паузе стрелка вправо выполняет один шаг.</li>
         <li>Кнопка ⋮ открывает настройки физики, вида и времени. В «Лаборатории» можно запустить опыт, изучить графики и сохранить результаты в CSV.</li>
+        <li>H скрывает интерфейс, C включает плавный облёт, P сохраняет снимок без панелей. Нажмите Esc или коснитесь сцены, чтобы вернуть управление.</li>
       </ul>
       <h3>Особенности модели</h3>
       <p>В обзоре расстояния сжаты, а размеры тел условны. Чтобы сравнить расстояния, включите «Единый масштаб расстояний» на вкладке «Вид». Время модели указано по Новосибирску (NSK).</p>
-      <p>Карты поверхностей и колец — <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Цвет и освещение меняются при отрисовке.</p>
+      <p>Орбита Луны в обзоре увеличена. Начальная фаза условна. «Обитаемая зона» показывает примерный диапазон для одной звезды солнечной светимости. Цветные секторы показывают второй закон Кеплера на мгновенном эллипсе.</p>
+      <p>Карта Луны — <a href="https://science.nasa.gov/svs/cgi-moon-kit/" target="_blank" rel="noopener">NASA Scientific Visualization Studio · CGI Moon Kit</a> (LROC / LOLA).</p>
+      <p>Карты планет и колец — <a href="https://www.solarsystemscope.com/textures/" target="_blank" rel="noopener">Solar System Scope</a>, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>. Цвет и освещение меняются при отрисовке.</p>
     </section>
     <div id="container">
         <div id="controlPanel" class="hidden">
@@ -155,6 +166,15 @@
                         <option value="axis">Удвоить полуось Земли</option>
                         <option value="mass">Половина массы Солнца</option>
                         <option value="escape">Уход Земли с орбиты</option>
+                        <option value="moon">Земля и Луна</option>
+                        <option value="kepler">Равные площади</option>
+                        <option value="circular">Круговая скорость</option>
+                        <option value="parabolic">Скорость убегания</option>
+                        <option value="stop">Остановить Землю</option>
+                        <option value="noSun">Без притяжения Солнца</option>
+                        <option value="precession">Прецессия орбиты</option>
+                        <option value="binary">Двойная звезда</option>
+                        <option value="triple">Три звезды</option>
                     </select>
                     <button id="runScenario" title="Начать заново со сбросом системы и графиков" class="panel-btn">Начать</button>
                 </div>
@@ -162,7 +182,11 @@
                     <button id="saveExperiment" title="Заменить сохранённый опыт в этом браузере" class="panel-btn">Сохранить опыт</button>
                     <button id="loadExperiment" class="panel-btn" disabled>Восстановить</button>
                 </div>
-                <button class="panel-btn export-btn" data-export>Скачать CSV</button>
+                <div class="lab-row file-tools">
+                    <button class="panel-btn" data-icon="download" id="exportExperiment">Экспорт JSON</button>
+                    <button class="panel-btn" data-icon="upload" id="importExperiment">Импорт JSON</button>
+                </div>
+                <input type="file" id="experimentFile" accept=".json,application/json" hidden>
             </div>
             <div class="panel-section" id="display">
                 <div class="panel-title">Масштаб и вид</div>
@@ -207,7 +231,7 @@
                 <div class="btn-group">
                     <button class="panel-btn active" id="showOrbits" title="Опорные орбиты по заданным элементам">Орбиты</button>
                     <button class="panel-btn active" id="showLabels">Названия</button>
-                    <button class="panel-btn" id="showTrails" title="Прогноз в поле ближайшей звезды">Прогноз</button>
+                    <button class="panel-btn" id="showTrails" title="Прогноз движения вокруг ближайшей звезды или Земли для Луны">Прогноз</button>
                     <button class="panel-btn" id="showGrid">Сетка</button>
                     <button class="panel-btn" id="showVectors" title="Голубой — скорость, оранжевый — ускорение.">Векторы</button>
                     <button class="panel-btn" id="toggleCenterOfMass">Центр масс</button>
@@ -216,19 +240,30 @@
                   <label>Пояс астероидов<input type="checkbox" id="rocks" checked></label>
                   <label>Звёздный фон<input type="checkbox" id="skybox" checked></label>
                   <label>Единый масштаб расстояний<input type="checkbox" id="linear"></label>
+                  <label>История траекторий<input type="checkbox" id="history"></label>
+                  <label>Обитаемая зона<input type="checkbox" id="habitable"></label>
+                  <label>Второй закон Кеплера<input type="checkbox" id="areas"></label>
+                </div>
+                <div class="frame-actions">
+                    <button class="panel-btn" id="cinema" data-icon="film" title="Кинорежим (C)">Кинорежим</button>
+                    <button class="panel-btn" id="hideUI" data-icon="eyeOff" title="Скрыть интерфейс (H)">Без панелей</button>
+                    <button class="panel-btn" id="snapshot" data-icon="camera" title="Снимок PNG (P)">Снимок</button>
                 </div>
             </div>
 
             <div class="panel-section" id="graphs">
                 <div class="panel-title">Аналитика</div>
                 <div class="graph-buttons">
-                    <button class="panel-btn" id="openEnergyGraph" aria-controls="energyGraphPanel" aria-expanded="false">График энергии</button>
-                    <button class="panel-btn" id="openMomentumGraph" aria-controls="momentumGraphPanel" aria-expanded="false">График импульса</button>
+                    <button class="panel-btn" id="openEnergyGraph" aria-controls="energyGraphPanel" aria-expanded="false">Энергия</button>
+                    <button class="panel-btn" id="openMomentumGraph" aria-controls="momentumGraphPanel" aria-expanded="false">Импульс</button>
+                    <button class="panel-btn" id="openOrbitGraph" aria-controls="orbitGraphPanel" aria-expanded="false">Движение</button>
                 </div>
                 <div class="graph-panel" id="energyGraphPanel" role="region" aria-labelledby="openEnergyGraph" hidden>
                     <div class="plot-tabs" role="group" aria-label="Что показать на графике">
                         <button data-plot="error" aria-pressed="true">Отклонение</button>
-                        <button data-plot="total" aria-pressed="false">Полная энергия</button>
+                        <button data-plot="total" aria-pressed="false" title="Полная энергия">E</button>
+                        <button data-plot="kinetic" aria-pressed="false" title="Кинетическая">K</button>
+                        <button data-plot="potential" aria-pressed="false" title="Потенциальная">U</button>
                     </div>
                     <canvas id="energyGraphCanvas" width="328" height="180"></canvas>
                     <div class="graph-stats">
@@ -239,6 +274,12 @@
                     </div>
                 </div>
                 <div class="graph-panel" id="momentumGraphPanel" role="region" aria-labelledby="openMomentumGraph" hidden>
+                    <div class="plot-tabs" role="group" aria-label="Что показать на графике">
+                        <button data-plot="magnitude" aria-pressed="true">Модуль</button>
+                        <button data-plot="px" aria-pressed="false">X</button>
+                        <button data-plot="py" aria-pressed="false">Y</button>
+                        <button data-plot="pz" aria-pressed="false">Z</button>
+                    </div>
                     <canvas id="momentumGraphCanvas" width="328" height="180"></canvas>
                     <div class="graph-stats">
                         <div><span>Модуль</span><strong id="momentumMagnitudeValue">—</strong></div>
@@ -247,6 +288,18 @@
                         <div><span>Z</span><strong id="momentumZValue">—</strong></div>
                     </div>
                 </div>
+                <div class="graph-panel" id="orbitGraphPanel" role="region" aria-labelledby="openOrbitGraph" hidden>
+                    <div class="plot-tabs" role="group" aria-label="Что показать на графике">
+                        <button data-plot="speed" aria-pressed="true">Скорость</button>
+                        <button data-plot="distance" aria-pressed="false">Расстояние</button>
+                    </div>
+                    <canvas id="orbitGraphCanvas" width="328" height="180"></canvas>
+                    <div class="graph-stats">
+                        <div><span id="orbitReference"></span><strong id="orbitObject"></strong></div>
+                        <div><span>Текущее значение</span><strong id="orbitValue"></strong></div>
+                    </div>
+                </div>
+                <button class="panel-btn export-btn" data-icon="download" data-export>Скачать CSV</button>
             </div>
 
             <div class="panel-section" id="physics">
@@ -428,8 +481,8 @@
                     <span class="control-value" id="planetGravityDisplay">1.0x</span>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <input type="range" class="slider" id="planetGravitySlider" min="0.1" max="5" step="0.1" value="1" style="flex: 1;">
-                    <input type="number" id="planetGravityInput" max="1000" class="panel-input" min="0.1" step="0.1" value="1.0" style="width: 60px;">
+                    <input type="range" class="slider" id="planetGravitySlider" min="0" max="5" step="0.1" value="1" style="flex: 1;">
+                    <input type="number" id="planetGravityInput" max="1000" class="panel-input" min="0" step="0.1" value="1.0" style="width: 60px;">
                 </div>
             </div>
 
@@ -463,7 +516,7 @@
                     <div class="hud-value" id="selectedTarget">Солнце</div>
                 </div>
                 <div>
-                    <div class="hud-title">До звезды</div>
+                    <div class="hud-title" id="distanceTitle">До звезды</div>
                     <div class="hud-value" id="distanceValue">1000<span class="hud-unit">км</span></div>
                 </div>
                 <div>
@@ -475,7 +528,7 @@
             <div>
                 <div class="info-label">Длина эллипса (оценка)</div>
                 <div class="info-value" id="ellipseLengthValue">—</div>
-                <div class="info-label">Длительность года (дни)</div>
+                <div class="info-label" id="periodTitle">Длительность года (дни)</div>
                 <div class="info-value" id="dayNightSpeedValue">—</div>
                 <div class="info-label">Длительность суток (часы)</div>
                 <div class="info-value" id="dayNightLengthValue">—</div>

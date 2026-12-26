@@ -13,6 +13,38 @@ function makeMeasurement(time, energy, momentum, baseline) {
     return { time, ...energy, ...momentum, delta, relativeError };
 }
 
+function measureMotion(momentum) {
+    const { metersPerPixel, secondsPerTimeUnit } = getSimulationUnitScales();
+    const velocityUnit = metersPerPixel / secondsPerTimeUnit;
+    const totalMass = planets.reduce((m, p) => m + getInertialMass(p.userData), 0);
+    const drift = new THREE.Vector3(momentum.px, momentum.py, momentum.pz).divideScalar(totalMass * velocityUnit);
+    const motion = {};
+    for (const body of planets) {
+        const d = body.userData;
+        const center = d.parent ? orbitCenter(body) : d.distance ? planets[0] : null;
+        const relative = new THREE.Vector3().subVectors(d.velocity, center?.userData.velocity ?? drift);
+        motion[d.key] = {
+            reference: center?.userData.key ?? 'barycenter',
+            distance: body.position.distanceTo(center?.position ?? centerOfMass) * metersPerPixel / 1000,
+            speed: relative.length() * velocityUnit / 1000
+        };
+    }
+    return motion;
+}
+
+function drawOrbitGraph(ctx, field) {
+    const key = selectedPlanet?.userData.key;
+    const latest = energyHistory.at(-1).motion[key];
+    if (!latest) return;
+    const reference = planets.find(p => p.userData.key === latest.reference);
+    const unit = tr(field === 'speed' ? 'км/с' : 'км');
+    const label = (field === 'speed' ? 'v' : 'r') + ', ' + unit;
+    getCachedElement('orbitReference').textContent = tr('Относительно') + ' · ' + tr(reference?.userData.name ?? 'Центр масс');
+    getCachedElement('orbitObject').textContent = tr(selectedPlanet.userData.name);
+    getCachedElement('orbitValue').textContent = Number(latest[field].toPrecision(6)) + ' ' + unit;
+    drawMeasurements(ctx, field, label, '--energy-line', point => point.motion[key][field]);
+}
+
 function sampleMeasurements() {
     if (energyHistory.at(-1)?.time === currentTime) return;
     const energy = calculateSystemEnergy();
@@ -20,17 +52,11 @@ function sampleMeasurements() {
     if (!Number.isFinite(energy.total) || !Number.isFinite(momentum?.magnitude)) return;
     energyBaseline ??= energy;
     const sample = makeMeasurement(currentTime, energy, momentum, energyBaseline);
+    sample.motion = measureMotion(momentum);
     energyHistory.push(sample);
     if (energyHistory.length > ENERGY_HISTORY_MAX) energyHistory.shift();
 
-    if (energyGraphVisible) {
-        updateEnergyPanelStats();
-        drawEnergyGraph();
-    }
-    if (momentumGraphVisible) {
-        updateMomentumPanelStats(sample);
-        drawMomentumGraph();
-    }
+    refreshGraph();
 }
 
 function recordEnergySample(deltaTime, force = false) {
@@ -49,11 +75,14 @@ function restartMeasurements() {
     setLocalizedText(getCachedElement('energyStatus'), () => tr('Вычисляет энергию всей системы.'));
 }
 
-function measurementsCsv(samples) {
+function measurementsCsv(samples, key = selectedPlanet?.userData.key) {
     const rows = ['time_days,kinetic_J,potential_J,total_J,delta_J,relative_error,px_kg_m_s,py_kg_m_s,pz_kg_m_s,momentum_kg_m_s'];
+    if (key) rows[0] += ',body,reference,distance_km,speed_km_s';
     for (const point of samples) {
+        const motion = point.motion?.[key];
+        const extra = key ? [key, motion?.reference, motion?.distance, motion?.speed] : [];
         rows.push([point.time, point.kinetic, point.potential, point.total, point.delta,
-            point.relativeError, point.px, point.py, point.pz, point.magnitude].join(','));
+            point.relativeError, point.px, point.py, point.pz, point.magnitude, ...extra].join(','));
     }
     return rows.join('\r\n') + '\r\n';
 }
@@ -62,16 +91,20 @@ function downloadMeasurements() {
     sampleMeasurements();
     if (!energyHistory.length) return;
     const csv = new Blob(['\uFEFF', measurementsCsv(energyHistory)], { type: 'text/csv;charset=utf-8' });
+    downloadFile(csv, 'SOL-' + getSimulationDate().toISOString().replace(/[:.]/g, '-') + '.csv');
+}
+
+function downloadFile(blob, filename) {
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(csv);
-    link.download = 'SOL-' + getSimulationDate().toISOString().replace(/[:.]/g, '-') + '.csv';
+    link.href = URL.createObjectURL(blob);
+    link.download = filename;
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function drawMeasurements(ctx, field, label, lineColor) {
+function drawMeasurements(ctx, field, label, lineColor, valueOf = point => point[field]) {
     const canvas = ctx.canvas;
     const width = canvas.clientWidth;
     const height = canvas.clientHeight;
@@ -87,11 +120,12 @@ function drawMeasurements(ctx, field, label, lineColor) {
     ctx.fillRect(0, 0, width, height);
     const first = energyHistory[0].time;
     const last = energyHistory.at(-1).time;
-    let min = field === 'total' ? Infinity : 0;
-    let max = field === 'total' ? -Infinity : 0;
+    const zero = ['relativeError', 'delta', 'magnitude', 'px', 'py', 'pz'].includes(field);
+    let min = zero ? 0 : Infinity;
+    let max = zero ? 0 : -Infinity;
     for (const sample of energyHistory) {
-        min = Math.min(min, sample[field]);
-        max = Math.max(max, sample[field]);
+        min = Math.min(min, valueOf(sample));
+        max = Math.max(max, valueOf(sample));
     }
     if (max === min) {
         const padding = Math.abs(max) * 0.01 || 1e-12;
@@ -128,7 +162,7 @@ function drawMeasurements(ctx, field, label, lineColor) {
     ctx.beginPath();
     for (const point of energyHistory) {
         const x = left + (point.time - first) / (last - first || 1) * (right - left);
-        const y = top + (max - point[field]) / (max - min) * (bottom - top);
+        const y = top + (max - valueOf(point)) / (max - min) * (bottom - top);
         ctx.lineTo(x, y);
         if (last === first) ctx.arc(x, y, 2, 0, Math.PI * 2);
     }

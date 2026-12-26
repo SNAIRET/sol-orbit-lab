@@ -14,8 +14,7 @@ function advanceOneStep() {
     updatePhysics(0, hours / 24);
     recomputePlanetPeriods();
     invalidateScene();
-    updateHUD();
-    updateOrbitInfoUI(true);
+    updateHUD(true);
     updateDateTime();
     if (stepLimited) {
         labNotice(tr('Шаг ограничен. Прошло') + ' ' + ((currentTime - start) * 24).toPrecision(4) + ' ' + tr('ч') + '.');
@@ -33,28 +32,72 @@ function startPaused() {
     }
 }
 
+function launchEarth(earth, factor) {
+    const sun = orbitCenter(earth);
+    const position = earth.position.clone().sub(sun.position);
+    const relative = new THREE.Vector3().subVectors(earth.userData.velocity, sun.userData.velocity);
+    const tangent = position.clone().cross(relative).cross(position).normalize();
+    const {mu} = getOrbitalMu(sun.userData, earth.userData);
+    boostSystem(earth, tangent.multiplyScalar(factor * Math.sqrt(mu / position.length())).sub(relative));
+    initPhysics();
+    recomputePlanetPeriods();
+}
+
 function runScenario() {
     const key = getCachedElement('scenario').value;
     startPaused();
     resetSimulation();
     const earth = planets.find(p => p.userData.key === 'earth');
     selectPlanet(earth);
-    if (key === 'axis') {
-        getCachedElement('keplerSemiMajorAxis').value = '2';
-        getCachedElement('applyKepler').click();
-    } else if (key === 'mass') {
-        getCachedElement('newtonM1').value = '0.5';
-        getCachedElement('applyPhysics').click();
-    } else {
-        applyPlanetParameters(earth, 1, 2, 1);
+    switch (key) {
+        case 'axis':
+            getCachedElement('keplerSemiMajorAxis').value = '2';
+            getCachedElement('applyKepler').click();
+            break;
+        case 'mass':
+            getCachedElement('newtonM1').value = '0.5';
+            getCachedElement('applyPhysics').click();
+            break;
+        case 'escape':
+            applyPlanetParameters(earth, 1, 2, 1);
+            break;
+        case 'noSun':
+            planets[0].userData.gravityScale = 0;
+            initPhysics();
+            recomputePlanetPeriods();
+            break;
+        case 'circular':
+        case 'parabolic':
+        case 'stop':
+            launchEarth(earth, {circular:1, parabolic:Math.SQRT2, stop:0}[key]);
+            break;
+        case 'kepler':
+            applyPlanetParameters(earth, 1, .7, 1);
+            break;
+        case 'precession':
+            getCachedElement('newtonN1').value = '9';
+            getCachedElement('newtonN2').value = '5';
+            getCachedElement('applyPhysics').click();
+            applyPlanetParameters(earth, 1, .8, 1);
+            break;
+        case 'binary':
+        case 'triple':
+            setStarCount(key === 'binary' ? 2 : 3);
+            selectPlanet(planets[0]);
+            break;
     }
-    if (!showOrbits) getCachedElement('showOrbits').click();
+    const reference = ['axis','mass','escape','moon'].includes(key);
+    const prediction = ['escape','parabolic','circular','kepler','precession'].includes(key);
+    if (showOrbits !== reference) getCachedElement('showOrbits').click();
     if (!showLabels) getCachedElement('showLabels').click();
-    if (showTrails !== (key === 'escape')) getCachedElement('showTrails').click();
-    setInputValue('timeSpeed', 1000);
-    atlasUI.startExperiment();
-    updateHUD();
-    updateOrbitInfoUI(true);
+    if (showTrails !== prediction) getCachedElement('showTrails').click();
+    for (const [id, enabled] of Object.entries({history: !reference || key === 'moon', areas: key === 'kepler', habitable: false})) {
+        const input = getCachedElement(id);
+        if (input.checked !== enabled) input.click();
+    }
+    setInputValue('timeSpeed', key === 'moon' ? 200 : 1000);
+    atlasUI.startExperiment(key);
+    updateHUD(true);
 }
 
 function setupLab() {

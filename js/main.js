@@ -20,10 +20,7 @@ let showCenterOfMass = false;
 let currentTime = 0;
 let planetSizeScale = 1;
 let labelSizeScale = 3;
-let energyGraphVisible = false;
-let momentumGraphVisible = false;
-let energyGraphCtx = null;
-let momentumGraphCtx = null;
+let activeGraph = null;
 let realTimeMode = false;
 let timeSpeedBeforeRealTime = 1.0;
 let wasPausedBeforeStop = false;
@@ -45,7 +42,11 @@ function setSimulationPaused(paused) {
     invalidateScene();
     isPaused = paused;
     document.querySelector('.step-tools').hidden = !paused || !simulationActive;
-    if (paused && planets.length) sampleMeasurements();
+    if (paused && planets.length) {
+        sampleMeasurements();
+        updateHUD(true);
+        updateDateTime();
+    }
     atlasUI?.sync();
     updatePlaybackLabels();
     lastTime = performance.now();
@@ -113,6 +114,7 @@ function createBodies() {
         const initialAngle = (data.trueAnomaly || 0) * Math.PI / 180;
         const orbitFrame = getOrbitFrame(data);
         const initialPos = orbitPosition({ ...data, orbitFrame }, initialAngle);
+        if (data.parent) initialPos.add(planets.find(p => p.userData.key === data.parent).position);
         planet.position.copy(initialPos);
 
         planet.userData = {
@@ -122,6 +124,7 @@ function createBodies() {
             initialPosition: initialPos.clone(),
             baseInitialPosition: initialPos.clone(),
             originalRadius: data.radius,
+            originalMass: data.mass,
             orbitFrame
         };
 
@@ -129,18 +132,25 @@ function createBodies() {
     });
 }
 
+function orbitCenter(planet) {
+    const parent = planet?.userData.parent;
+    return parent ? planets.find(p => p.userData.key === parent) : getNearestStar(planet);
+}
+
 function getNearestStar(planet) {
     if (!planet) return null;
+    if (planet.userData.distance === 0) return planet;
+    if (currentStarCount === 1) return planets[0];
     let nearest = null;
     let nearestDistance = Infinity;
-    planets.forEach(candidate => {
-        if (candidate.userData.distance !== 0) return;
-        const distance = planet.position.distanceTo(candidate.position);
+    for (const candidate of planets) {
+        if (candidate.userData.distance !== 0) continue;
+        const distance = planet.position.distanceToSquared(candidate.position);
         if (distance < nearestDistance) {
             nearestDistance = distance;
             nearest = candidate;
         }
-    });
+    }
     return nearest;
 }
 
@@ -198,9 +208,7 @@ function selectPlanet(planet) {
     getCachedElement('selectedTarget').textContent = tr(planet.userData.name);
     atlasUI?.sync();
     invalidateScene();
-    updateHUD();
-
-    updateOrbitInfoUI(true);
+    updateHUD(true);
 }
 
 function openPlanetEditor(planet) {
@@ -280,7 +288,6 @@ function setupAdvancedUI() {
     const speedDisplay = document.getElementById('speedDisplay');
     const timeSpeedInput = document.getElementById('timeSpeedInput');
     timeSpeedInput.addEventListener('change', () => {
-        timeSpeed = Math.round(timeSpeed);
         timeSpeedInput.value = timeSpeed;
     });
 
@@ -302,28 +309,25 @@ function setupAdvancedUI() {
             timeSpeedInput.disabled = realTimeMode;
             timeSpeedInput.value = realTimeMode ? '' : timeSpeed.toFixed(0);
         }
-        if (speedDisplay) speedDisplay.textContent = realTimeMode ? '1:1' : `${timeSpeed.toFixed(0)}x`;
+        speedDisplay.textContent = realTimeMode ? '1:1' : timeSpeed.toFixed(0) + 'x';
+        if (isPaused) updateHUD();
     };
 
-    timeSpeedSlider.addEventListener('input', (e) => {
-        timeSpeed = parseFloat(e.target.value);
-        speedDisplay.textContent = timeSpeed.toFixed(0) + 'x';
-        if (timeSpeedInput) timeSpeedInput.value = timeSpeed.toFixed(0);
+    function changeSpeed(value) {
+        timeSpeed = Math.max(1, Math.min(1000, Math.round(Number(value) || 1)));
+        speedDisplay.textContent = timeSpeed + 'x';
         realTimeMode = false;
-        document.getElementById('realTimeBtn').classList.remove('active');
-    });
-
-    if (timeSpeedInput) {
-        timeSpeedInput.addEventListener('input', (e) => {
-            timeSpeed = parseFloat(e.target.value) || 0;
-            const clampedValue = Math.max(1, Math.min(1000, timeSpeed));
-            timeSpeed = Math.round(clampedValue);
-            speedDisplay.textContent = clampedValue.toFixed(0) + 'x';
-            timeSpeedSlider.value = clampedValue;
-            realTimeMode = false;
-            document.getElementById('realTimeBtn').classList.remove('active');
-        });
+        getCachedElement('realTimeBtn').classList.remove('active');
+        if (isPaused) updateHUD();
     }
+    timeSpeedSlider.addEventListener('input', () => {
+        changeSpeed(timeSpeedSlider.value);
+        timeSpeedInput.value = timeSpeed;
+    });
+    timeSpeedInput.addEventListener('input', () => {
+        changeSpeed(timeSpeedInput.value);
+        timeSpeedSlider.value = timeSpeed;
+    });
 
     const planetVisualSizeSlider = document.getElementById('planetSize');
     const sizeDisplay = document.getElementById('sizeDisplay');
@@ -385,6 +389,10 @@ function setupAdvancedUI() {
     };
 
     const updateKeplerPeriod = () => {
+        if (selectedPlanet?.userData.parent) {
+            setLocalizedText(keplerStatus, () => tr('Для расчёта орбиты вокруг звезды выберите планету.'));
+            return null;
+        }
         const a = parseFloat(keplerAInput.value);
         if (!Number.isFinite(a) || a < 0.1 || !Number.isFinite(Math.fround(a * AU * 2))) {
             setLocalizedText(keplerPeriodValue, () => '—');
@@ -442,6 +450,13 @@ function setupAdvancedUI() {
         const newDistance = a * AU;
         const localPosition = orbitPosition({ ...data, distance: newDistance }, theta);
 
+        const shift = localPosition.clone().sub(relative);
+        for (const moon of planets.filter(p => p.userData.parent === data.key)) {
+            moon.position.add(shift);
+            moon.userData.initialPosition.copy(moon.position);
+            moon.userData.baseInitialPosition.copy(moon.position).sub(center);
+            moon.userData.velocity = null;
+        }
         selectedPlanet.position.copy(center).add(localPosition);
         data.velocityScale = 1;
         data.distance = newDistance;
@@ -457,11 +472,9 @@ function setupAdvancedUI() {
         delete data.baselineEllipsePerimeterAu;
         data.velocity = null;
         data.acceleration = null;
-        data.orbitUpdateCounter = 120;
         initPhysics();
         recomputePlanetPeriods();
         createAllPredefinedOrbits();
-        updateEnhancedTrail(selectedPlanet);
         refreshCatalog();
         if (keplerStatus) {
             setLocalizedText(keplerStatus, () => `${tr('Орбита')} ${tr(data.name)}: ${a.toFixed(2)} ${tr('а.е.')}, ${tr('период')} ${formatKeplerPeriod(periodDays)}.`);
@@ -511,21 +524,9 @@ function setupAdvancedUI() {
 
     document.getElementById('showTrails').addEventListener('click', (e) => {
         showTrails = !showTrails;
-
-        if (showTrails) {
-            planets.forEach(planet => {
-                if (planet.userData.distance > 0) {
-                    planet.userData.orbitUpdateCounter = 120;
-                    planet.userData.dynamicOrbit && (planet.userData.dynamicOrbit.visible = true);
-                    updateEnhancedTrail(planet);
-                }
-            });
-        } else {
-            planets.forEach(planet => {
-                if (planet.userData.dynamicOrbit) {
-                    planet.userData.dynamicOrbit.visible = false;
-                }
-            });
+        for (const planet of planets) {
+            if (showTrails) updateEnhancedTrail(planet, true);
+            else if (planet.userData.dynamicOrbit) planet.userData.dynamicOrbit.visible = false;
         }
         e.currentTarget.classList.toggle('active', showTrails);
     });
@@ -568,42 +569,46 @@ function showGraph(id) {
         button.classList.toggle('active', active);
         button.setAttribute('aria-expanded', active);
     }
-    energyGraphVisible = id === 'energyGraphPanel';
-    momentumGraphVisible = id === 'momentumGraphPanel';
-    if (energyGraphVisible) {
-        updateEnergyPanelStats();
-        drawEnergyGraph();
-    }
-    if (momentumGraphVisible) {
-        updateMomentumPanelStats(energyHistory.at(-1));
-        drawMomentumGraph();
-    }
+    activeGraph = id;
+    refreshGraph();
     if (id) getCachedElement('graphs').scrollIntoView({block: 'start'});
 }
 
 function setupGraphControls() {
-    energyGraphCtx = getCachedElement('energyGraphCanvas').getContext('2d');
-    momentumGraphCtx = getCachedElement('momentumGraphCanvas').getContext('2d');
     for (const button of document.querySelectorAll('.graph-buttons button')) {
         const panel = getCachedElement(button.getAttribute('aria-controls'));
         button.onclick = () => showGraph(panel.hidden ? panel.id : null);
     }
-    const tabs = document.querySelectorAll('#energyGraphPanel [data-plot]');
-    for (const tab of tabs) {
-        tab.onclick = () => {
-            for (const other of tabs) other.setAttribute('aria-pressed', String(other === tab));
-            drawEnergyGraph();
-        };
+    for (const group of document.querySelectorAll('.plot-tabs')) {
+        const tabs = group.querySelectorAll('button');
+        for (const tab of tabs) {
+            tab.onclick = () => {
+                for (const other of tabs) other.setAttribute('aria-pressed', other === tab);
+                refreshGraph();
+            };
+        }
     }
 }
 
-function drawEnergyGraph() {
-    if (!energyGraphVisible || !energyGraphCtx) return;
-    const absolute = energyHistory[0]?.relativeError === null;
-    const showTotal = document.querySelector('[data-plot="total"]').getAttribute('aria-pressed') === 'true';
-    const field = showTotal ? 'total' : absolute ? 'delta' : 'relativeError';
-    const label = showTotal ? `E, ${tr('Дж')}` : absolute ? `ΔE, ${tr('Дж')}` : 'ΔE / |E₀|';
-    drawMeasurements(energyGraphCtx, field, label, '--energy-line');
+function refreshGraph() {
+    if (!activeGraph || !energyHistory.length) return;
+    const panel = getCachedElement(activeGraph);
+    const ctx = panel.querySelector('canvas').getContext('2d');
+    const field = panel.querySelector('[aria-pressed=true]').dataset.plot;
+    if (activeGraph === 'orbitGraphPanel') {
+        drawOrbitGraph(ctx, field);
+    } else if (activeGraph === 'energyGraphPanel') {
+        updateEnergyPanelStats();
+        const errorField = energyHistory[0].relativeError === null ? 'delta' : 'relativeError';
+        const metric = field === 'error' ? errorField : field;
+        const symbol = {total:'E', kinetic:'K', potential:'U', delta:'ΔE'};
+        const label = metric === 'relativeError' ? 'ΔE / |E₀|' : symbol[metric] + ', ' + tr('Дж');
+        drawMeasurements(ctx, metric, label, '--energy-line');
+    } else {
+        updateMomentumPanelStats(energyHistory.at(-1));
+        const label = field === 'magnitude' ? '|p|' : field;
+        drawMeasurements(ctx, field, label + ', ' + tr('кг·м/с'), '--momentum-line');
+    }
 }
 
 function updateEnergyPanelStats() {
@@ -619,11 +624,6 @@ function updateEnergyPanelStats() {
     if (kineticEl) kineticEl.textContent = formatEnergyValue(kinetic);
     if (potentialEl) potentialEl.textContent = formatEnergyValue(potential);
     if (totalEl) totalEl.textContent = formatEnergyValue(total);
-}
-
-function drawMomentumGraph() {
-    if (!momentumGraphVisible || !momentumGraphCtx) return;
-    drawMeasurements(momentumGraphCtx, 'magnitude', `|p|, ${tr('кг·м/с')}`, '--momentum-line');
 }
 
 function updateMomentumPanelStats(momentum) {
@@ -820,7 +820,7 @@ function setupAdvancedUIExtraBindings() {
     }
     if (planetGravityInput) {
         planetGravityInput.addEventListener('input', (e) => {
-            const val = parseFloat(e.target.value) || 0.1;
+            const val = parseFloat(e.target.value) || 0;
             planetGravityDisplay.textContent = val.toFixed(1) + 'x';
             if (val <= 5) planetGravitySlider.value = val;
         });
@@ -876,10 +876,6 @@ function setupAdvancedUIExtraBindings() {
             if (selectedPlanet) {
                 resetPlanetParameters(selectedPlanet);
                 initPhysics();
-                if (selectedPlanet.userData.distance > 0) {
-                    selectedPlanet.userData.orbitUpdateCounter = 120;
-                    updateEnhancedTrail(selectedPlanet);
-                }
                 recomputePlanetPeriods();
                 updatePlanetEditorUI(selectedPlanet);
             }
@@ -936,7 +932,6 @@ function setStarType(type, rebuild = true) {
                 }
                 p.userData.velocity = null;
                 p.userData.acceleration = null;
-                p.userData.orbitUpdateCounter = 120;
             }
         });
 
@@ -996,8 +991,7 @@ function setStarCount(count) {
             initialPosition: position.clone(),
             baseInitialPosition: position.clone(),
             dynamicOrbit: null,
-            predefinedOrbit: null,
-            orbitUpdateCounter: 0
+            predefinedOrbit: null
         });
         clone.position.copy(position);
 
@@ -1065,7 +1059,6 @@ function setStarCount(count) {
         if (p.userData.distance > 0) {
             p.userData.velocity = null;
             p.userData.acceleration = null;
-            p.userData.orbitUpdateCounter = 120;
         }
     });
 
@@ -1078,15 +1071,25 @@ function setStarCount(count) {
     createAllPredefinedOrbits();
 }
 
+function boostSystem(planet, change) {
+    for (const body of planets) {
+        if (body !== planet && body.userData.parent !== planet.userData.key) continue;
+        const velocity = body.userData.velocity;
+        if (!velocity) continue;
+        velocity.x += change.x;
+        velocity.y += change.y;
+        velocity.z += change.z;
+    }
+}
+
 function scalePlanetVelocity(planet, ratio) {
     const data = planet.userData;
     if (!data.velocity || !Number.isFinite(ratio) || ratio <= 0) return;
-    const star = getNearestStar(planet);
+    const star = orbitCenter(planet);
     const starVelocity = star?.userData.velocity || { x: 0, y: 0, z: 0 };
 
-    data.velocity.x = starVelocity.x + (data.velocity.x - starVelocity.x) * ratio;
-    data.velocity.y = starVelocity.y + (data.velocity.y - starVelocity.y) * ratio;
-    data.velocity.z = starVelocity.z + (data.velocity.z - starVelocity.z) * ratio;
+    const change = new THREE.Vector3().subVectors(data.velocity, starVelocity).multiplyScalar(ratio - 1);
+    boostSystem(planet, change);
     data.acceleration = null;
 }
 
@@ -1100,7 +1103,7 @@ function applyPlanetParameters(planet, massScale, velocityScale, sizeScale, grav
     massScale = sanitize(massScale, 1, 1000);
     velocityScale = sanitize(velocityScale, 1, 100);
     sizeScale = sanitize(sizeScale, 1, 10);
-    gravityScale = sanitize(gravityScale, 1, 1000);
+    gravityScale = gravityScale === 0 ? 0 : sanitize(gravityScale, 1, 1000);
 
     const oldMass = data.mass;
     const oldMassScale = data.massScale ?? 1.0;
@@ -1119,12 +1122,11 @@ function applyPlanetParameters(planet, massScale, velocityScale, sizeScale, grav
         (oldVelocityScale !== velocityScale && !isSun) ||
         (oldGravityScale !== gravityScale);
 
-    if (isSun && (oldMass !== data.mass || oldGravityScale !== gravityScale)) {
+    if (isSun && gravityScale && (oldMass !== data.mass || oldGravityScale !== gravityScale)) {
         planets.forEach(p => {
             if (p.userData.distance > 0) {
                 p.userData.velocity = null;
                 p.userData.acceleration = null;
-                p.userData.orbitUpdateCounter = 120;
             }
         });
         recomputeStarVelocities();
@@ -1155,9 +1157,11 @@ function resetPlanetParameters(planet) {
     const baseRadius = planet.userData.originalRadius || planet.userData.radius || 1;
     planet.userData.sizeScale = (planet.userData.radius || baseRadius) / baseRadius;
 
-    planet.userData.velocity = null;
-    planet.userData.acceleration = null;
-    planet.userData.orbitUpdateCounter = 120;
+    for (const body of planets) {
+        if (body !== planet && body.userData.parent !== planet.userData.key) continue;
+        body.userData.velocity = null;
+        body.userData.acceleration = null;
+    }
 
     if (planet.userData.distance === 0) {
         for (const body of planets) {
@@ -1263,14 +1267,14 @@ function applyPhysicsParameters(newG, newMassScale, newSunMassScale = 1.0, newDi
     window.SUN_MASS_SCALE = positive(newSunMassScale, 1);
     window.DISTANCE_SCALE = positive(newDistanceScale, 1);
 
-    showTrails = false;
+    showTrails = true;
+    getCachedElement('showTrails').classList.add('active');
     clearTrails();
 
     planets.forEach(planet => {
         if (planet.userData.distance > 0) {
             planet.userData.velocity = null;
             planet.userData.acceleration = null;
-            planet.userData.orbitUpdateCounter = 120;
         }
     });
 
@@ -1279,16 +1283,6 @@ function applyPhysicsParameters(newG, newMassScale, newSunMassScale = 1.0, newDi
     recomputePlanetPeriods();
 
     createAllPredefinedOrbits();
-
-    showTrails = true;
-    const trailsBtn = document.getElementById('showTrails');
-    if (trailsBtn) trailsBtn.classList.add('active');
-    planets.forEach(planet => {
-        if (planet.userData.distance > 0) {
-            planet.userData.orbitUpdateCounter = 120;
-            updateEnhancedTrail(planet);
-        }
-    });
 
     refreshCatalog();
 }
@@ -1327,9 +1321,8 @@ function animate() {
     if (isPaused && !sceneDirty) return;
     sceneDirty = false;
     if (isPaused) {
-        updateHUD();
-        updateOrbitInfoUI(true);
-        updateDateTime();
+        atlasUI.render();
+        return;
     }
 
     hudAccumulator += deltaTime;
@@ -1348,8 +1341,7 @@ function animate() {
 
 window.addEventListener('resize', () => {
     if (!atlasUI) return;
-    drawEnergyGraph();
-    drawMomentumGraph();
+    refreshGraph();
 });
 
 // Composited transforms keep the indicator moving during synchronous scene setup.

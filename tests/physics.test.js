@@ -186,3 +186,56 @@ test('measurements use a fixed reference through rollover and export one CSV row
     assert.equal(run('energyHistory.length'), 1);
     assert.equal(run('energyHistory[0].relativeError'), 0);
 });
+
+test('the Moon is bound to Earth and returns after one sidereal month', () => {
+    const run = model(null);
+    const [period, ratio, min, max, samples] = run(`(() => {
+        const moon = planets.find(p => p.userData.key === 'moon');
+        const start = moon.position.clone().sub(earth.position);
+        const period = calculateOrbitEllipse(moon).periodDays;
+        let min = Infinity, max = 0;
+        for (let i = 0; i < 110; i++) {
+            updatePhysics(0, 27.322 / 110);
+            const km = earth.position.distanceTo(moon.position)*METERS_PER_PIXEL/1000;
+            min = Math.min(min, km);
+            max = Math.max(max, km);
+        }
+        const end = moon.position.clone().sub(earth.position);
+        return [period, start.angleTo(end), min, max, tracks.get(moon).count];
+    })()`);
+    near(period, 27.32, .05);
+    assert.ok(ratio < .12);
+    assert.ok(min > 340000 && max < 430000);
+    assert.ok(samples > 250);
+});
+
+test('equal-time sectors of an eccentric orbit have equal areas and different angles', () => {
+    const run = model();
+    const [first, second, analytic, nearAngle, farAngle] = run(`(() => {
+        scalePlanetVelocity(earth, .7);
+        const {arcs, area} = equalAreaSectors(earth);
+        const measure = arc => arc.slice(1).reduce((sum, p, i) =>
+            sum + new THREE.Vector3().crossVectors(arc[i],p).length()/2, 0);
+        return [...arcs.map(measure), area, ...arcs.map(a => a[0].angleTo(a.at(-1)))];
+    })()`);
+    near(first / analytic, 1, .0002);
+    near(second / analytic, 1, .0002);
+    assert.ok(nearAngle > 3 * farAngle);
+    assert.equal(run('DISTANCE_EXPONENT=1.8; equalAreaSectors(earth)'), null);
+});
+
+test('bounded tracks use the Earth frame, follow a velocity change and reset with the model', () => {
+    const run = model(null);
+    run(`
+        const moon = planets.find(p => p.userData.key === 'moon');
+        const relative = new THREE.Vector3().subVectors(moon.userData.velocity,earth.userData.velocity);
+        scalePlanetVelocity(earth, 2);
+    `);
+    near(run('new THREE.Vector3().subVectors(moon.userData.velocity,earth.userData.velocity).distanceTo(relative)'), 0, 1e-14);
+    run('initPhysics(); for (let i=0; i<45; i++) updatePhysics(0,1)');
+    assert.ok(run('tracks.get(moon).count > TRACK_POINTS'));
+    assert.equal(run('tracks.get(moon).points.length'), 512*3);
+    assert.ok(run('tracks.get(moon).center === earth'));
+    run('initPhysics()');
+    assert.equal(run('tracks.get(moon).count'), 1);
+});
