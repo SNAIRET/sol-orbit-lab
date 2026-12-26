@@ -38,7 +38,23 @@ async function check(page) {
         await icon.decode();
         return icon.naturalWidth > 0;
     }));
-    assert.ok(await page.evaluate(() => isPaused && atlasUI && planets.length === 10));
+    assert.ok(await page.evaluate(() => isPaused && atlasUI && planets.length === 14));
+    assert.equal(await page.locator('#objects button:visible').count(),9);
+    assert.equal(await page.isVisible('#moon'),false);
+    await page.hover('#jupiter');
+    assert.equal(await page.locator('#jupiter-satellites button:visible').count(),4);
+    assert.ok(await page.evaluate(() => ['io','europa','ganymede','callisto'].every(key =>
+        surfaceMaps[key]?.startsWith('data:image/jpeg') &&
+        document.querySelector('#' + key + ' .mini').style.backgroundImage.startsWith('url(')
+    )));
+    assert.equal(await page.evaluate(()=>selectedPlanet.userData.key),'saturn');
+    const jupiter = await page.locator('#jupiter').boundingBox();
+    const europa = await page.locator('#europa').boundingBox();
+    assert.ok(europa.x>jupiter.x+jupiter.width);
+    await page.mouse.move(europa.x+10,europa.y+20,{steps:18});
+    await page.waitForSelector('#europa:visible');
+    await page.keyboard.press('Escape');
+    assert.equal(await page.isVisible('#europa'),false);
     const earthLabel = page.locator('#labels').getByText('Земля', {exact:true});
     const beforeFlight = await earthLabel.evaluate(el => parseFloat(el.style.left));
     await click('#earth');
@@ -135,6 +151,18 @@ async function check(page) {
     assert.deepEqual(await page.locator('.drawerTabs button:visible').allTextContents(), ['Физика', 'Вид', 'Время']);
     await panel('clock');
     await click('#resetBtn');
+    await page.fill('#timeSpeedInput', '12000');
+    await page.locator('#timeSpeedInput').blur();
+    assert.equal(await page.inputValue('#timeSpeedInput'), '10000');
+    assert.equal(await page.inputValue('#timeSpeed'), '10000');
+    assert.equal(await page.textContent('#speedMenu span'), '10000×');
+    assert.ok(await page.isDisabled('#faster'));
+    await click('#slower');
+    assert.equal(await page.inputValue('#timeSpeedInput'), '5000');
+    await click('#faster');
+    assert.equal(await page.evaluate(() => timeSpeed), 10000);
+    await page.press('#timeSpeed', 'Home');
+    assert.equal(await page.inputValue('#timeSpeedInput'), '1');
     await click('#realTimeBtn');
     assert.equal(await page.textContent('#rate'), '1:1');
     assert.equal(await page.isDisabled('#timeSpeed'),true);
@@ -168,7 +196,7 @@ async function check(page) {
     await panel('physics');
     await click('#starTypeRedDwarf');
     await click('#starCount2');
-    assert.equal(await page.locator('#objects button').count(),11);
+    assert.equal(await page.locator('#objects button').count(),15);
     await click('#starCount3');
     await click('#star3');
     await click('#editTarget');
@@ -217,7 +245,7 @@ async function check(page) {
     await click('#closeOrbitInfo');
     await click('#labToggle');
     await click('#runScenario');
-    assert.ok(await page.evaluate(()=>isPaused && planets.length === 10));
+    assert.ok(await page.evaluate(()=>isPaused && planets.length === 14));
     assert.equal(await page.locator('#sky canvas#space').count(), 1);
     await click('[data-mode=top]');
     await page.reload();
@@ -228,8 +256,9 @@ async function check(page) {
     await click('#details');
     assert.ok(await page.isVisible('#orbitInfoPanel'));
     await click('#closeOrbitInfo');
-    assert.equal(await page.isVisible('#orbitInfoPanel'), false);
+    await page.waitForSelector('#orbitInfoPanel', {state:'hidden'});
     await click('#play');
+    await click('#earth');
     await click('#moon');
     assert.deepEqual(await page.evaluate(async () => {
         const image = new Image();
@@ -276,7 +305,7 @@ async function check(page) {
             const ratio = speed / (Math.sqrt(mu / planet.position.distanceTo(planets[0].position))
                 * METERS_PER_PIXEL / TIME_UNIT_TO_DAYS / 86400000);
             advanceOneStep();
-            return {count:currentStarCount, gravity:planets[0].userData.gravityScale,
+            return {count:currentStarCount, sun:!!findBody("sun"),
                 speed, ratio, eccentricity:orbit?.eccentricity, exponent:DISTANCE_EXPONENT,
                 valid:validExperiment(captureExperiment()), running:!isPaused, days:currentTime,
                 history:atlasUI.view.history, areas:atlasUI.view.areas};
@@ -284,7 +313,7 @@ async function check(page) {
         assert.ok(state.valid && !state.running && state.history && state.days > 0, key);
         if (key === 'binary') assert.equal(state.count, 2);
         if (key === 'triple') assert.equal(state.count, 3);
-        if (key === 'noSun') assert.equal(state.gravity, 0);
+        if (key === 'noSun') assert.ok(!state.sun && state.count===0);
         if (key === 'precession') assert.equal(state.exponent, 1.8);
         if (key === 'stop') assert.ok(state.speed < 1e-10);
         if (key === 'circular') assert.ok(state.eccentricity < 1e-10);
@@ -301,6 +330,7 @@ async function check(page) {
     for (const f of ['px','py','pz']) await click('[data-plot='+f+']');
     await click('#openOrbitGraph');
     await click('[data-plot=distance]');
+    await page.hover('#earth');
     await click('#moon');
     assert.equal(await page.textContent('#orbitObject'), 'Луна');
     assert.match(await page.textContent('#orbitReference'), /Земля/);
@@ -325,15 +355,159 @@ async function check(page) {
     delete legacy.camera;
     await upload(legacy);
     await page.waitForFunction(() => selectedPlanet.userData.key === 'earth');
-    assert.ok(await page.evaluate(() => validExperiment(captureExperiment()) && planets.length === 10));
-    console.log('SOL 1.1: сценарии, слои, кинорежим, PNG, графики, JSON и прежние опыты пройдены');
+    assert.ok(await page.evaluate(() => validExperiment(captureExperiment()) && planets.length === 14));
+    await click('#closeControlPanel');
+    await click('#day');
+    await page.fill('#startDate','2024-02-29');
+    await click('#dateForm button');
+    assert.deepEqual(await page.evaluate(()=>[isPaused, currentTime, getSimulationDate().toISOString()]),
+        [true,0,'2024-02-28T17:00:00.000Z']);
+    assert.equal(await page.textContent('#currentDate'),'29.02.2024');
+    assert.equal(await page.textContent('#currentTime'),'00:00:00 NSK');
+    await click('#closeControlPanel');
+    await click('#earth');
+    await click('#details');
+    await page.selectOption('#compareBody','mars');
+    assert.match(await page.textContent('#facts'),/ЗемляМарс/);
+    assert.equal(await page.locator('#facts tr').count(),5);
+    await click('#closeOrbitInfo');
+    await page.keyboard.press('?');
+    assert.ok(await page.isVisible('#keys'));
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('#keys',{state:'hidden'});
+    await settings();
+    await page.locator('#lagrange').scrollIntoViewIfNeeded();
+    await page.mouse.move(0,0);
+    await page.hover('#lagrange');
+    await page.waitForSelector('#tip:visible');
+    assert.match(await page.textContent('#tip'),/L1/);
+    await click('#lagrange');
+    await page.selectOption('#primary','earth');
+    await page.selectOption('#secondary','moon');
+    await click('#framePair');
+    await page.waitForFunction(()=>[...document.querySelectorAll('#lagrangeLabels b')].every(el=>{
+        const r=el.getBoundingClientRect();
+        return r.width && r.x>0 && r.right<innerWidth && r.y>0 && r.bottom<innerHeight;
+    }));
+    assert.equal(await page.locator('#lagrangeLabels b').count(),5);
+    await settings();
+    await click('#lagrange');
+    await click('#habitable');
+    await page.fill('#luminosity','4');
+    assert.match(await page.textContent('#zoneRange'),/1.9–3.34/);
+    await panel('physics');
+    await click('#starTypeRedDwarf');
+    await panel('display');
+    assert.equal(await page.inputValue('#luminosity'),'0.003');
+    await click('#closeControlPanel');
+
+    async function preset(key) {
+        await click('#labToggle');
+        await page.selectOption('#scenario',key);
+        await click('#runScenario');
+        await page.waitForSelector('#controlPanel',{state:'hidden'});
+    }
+    for (const [key,caption] of [['solar','Солнечное'],['lunar','Лунное']]) {
+        await preset(key);
+        await page.waitForFunction(c => document.querySelector('#eclipseNotice').textContent.includes(c),caption);
+        assert.ok(await page.isVisible('#eclipseNotice'));
+    }
+    await preset('jovian');
+    await page.hover('#jupiter');
+    await click('#io');
+    await click('#details');
+    assert.equal(await page.textContent('#distanceTitle'),'До Юпитера');
+    await click('#closeOrbitInfo');
+    await page.evaluate(()=>advanceOneStep());
+    await click('#labToggle');
+    await page.selectOption('#saveSlot','1');
+    await page.fill('#saveName','Юпитер');
+    await click('#saveExperiment');
+    await click('#pinSeries');
+    await click('#closeControlPanel');
+    await preset('impact');
+    await page.waitForFunction(()=>{
+        const label = document.querySelector('#labels button[aria-pressed=true]');
+        return label?.textContent === 'Земля' && document.getElementById('labNotice').hidden;
+    });
+    assert.ok(!await page.isVisible('#eclipseNotice'));
+    await page.evaluate(()=>advanceOneStep());
+    assert.ok(await page.evaluate(()=>!findBody('moon') && !!findBody('earth').userData.mergedRadius));
+    await page.evaluate(()=>advanceOneStep());
+    await click('#labToggle');
+    await page.selectOption('#saveSlot','2');
+    await page.fill('#saveName','Слияние');
+    await click('#saveExperiment');
+    await click('#openEnergyGraph');
+    await click('[data-plot=both]');
+    assert.equal(await page.locator('#plotLegend span').count(),4);
+    await click('#openOrbitGraph');
+    await click('[data-plot=relation]');
+    assert.equal(await page.locator('#plotLegend .reference').count(),1);
+    await click('#unpinSeries');
+    await page.selectOption('#saveSlot','1');
+    await click('#loadExperiment');
+    assert.equal(await page.inputValue('#saveName'),'Юпитер');
+    assert.ok(await page.evaluate(()=>selectedPlanet.userData.key==='io' && !!findBody('moon')));
+    await page.selectOption('#saveSlot','2');
+    await click('#loadExperiment');
+    assert.ok(await page.evaluate(()=>!findBody('moon') && !!findBody('earth').userData.mergedRadius));
+    await click('#closeControlPanel');
+    await preset('noSun');
+    assert.ok(await page.evaluate(()=>{
+        const state=captureExperiment();
+        restoreExperiment(state);
+        return !findBody('sun') && !currentStarCount && validExperiment(captureExperiment());
+    }));
+    assert.ok(!await page.isVisible('#sun'));
+    await preset('axis');
+    assert.ok(await page.isVisible('#sun'));
+    await settings();
+    await panel('physics');
+    assert.equal(await page.isChecked('#visualCollisions'), false);
+    await click('#visualCollisions');
+    const visualState = await page.evaluate(() => captureExperiment());
+    assert.equal(visualState.view.visualCollisions, true);
+    await click('#visualCollisions');
+    await page.evaluate(state => restoreExperiment(state), visualState);
+    assert.ok(await page.isChecked('#visualCollisions'));
+    assert.ok(await page.evaluate(() => {
+        const earth = findBody('earth'), venus = findBody('venus');
+        venus.position.copy(earth.position).addScalar(5);
+        const mass = getInertialMass(earth.userData) + getInertialMass(venus.userData);
+        updatePhysics(1);
+        return !findBody('venus') && !!findBody('moon') && getInertialMass(earth.userData) === mass;
+    }));
+    delete visualState.view.visualCollisions;
+    await page.evaluate(state => restoreExperiment(state), visualState);
+    assert.equal(await page.isChecked('#visualCollisions'), false);
+    assert.ok(await page.evaluate(() => !!findBody('venus')));
+    console.log('Дата, слоты, сравнение, L1–L5, затмения и столкновения проверены');
+    console.log('SOL: сценарии, слои, кинорежим, PNG, графики, JSON и прежние опыты пройдены');
     assert.deepEqual(errors,[]);
     console.log('Мобильный экран, запоминание камеры и панель орбиты проверены');
 }
 (async () => {
     const browser = await chromium.launch({ channel:'chrome', headless:true, args:['--enable-unsafe-swiftshader'] });
     try {
-        await check(await browser.newPage({viewport:{width:1440,height:900}}));
+        await check(await browser.newPage({locale:'ru-RU', viewport:{width:1440,height:900}}));
+        const en = await browser.newPage({locale:'en-US',hasTouch:true,viewport:{width:390,height:844}});
+        await en.context().setOffline(true);
+        await en.goto(pathToFileURL(process.cwd()+'/index.html').href);
+        await en.keyboard.press('Escape');
+        await en.waitForSelector('#loadingScreen',{state:'detached'});
+        assert.equal(await en.getAttribute('html','lang'),'en');
+        assert.equal(await en.locator('label:has(#visualCollisions)').textContent(), 'Collisions on visual contact');
+        await en.tap('#jupiter');
+        assert.ok(await en.isVisible('#callisto'));
+        await en.tap('#callisto');
+        assert.equal(await en.textContent('article h1'),'Callisto');
+        assert.equal(await en.isVisible('#callisto'),false);
+        await en.click('#languageToggle');
+        await en.reload();
+        await en.keyboard.press('Escape');
+        await en.waitForSelector('#loadingScreen',{state:'detached'});
+        assert.equal(await en.getAttribute('html','lang'),'ru');
     } finally {
         await browser.close();
     }

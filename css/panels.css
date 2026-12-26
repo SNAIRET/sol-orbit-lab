@@ -8,6 +8,7 @@
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", sans-serif;
 }
 #loadingScreen::backdrop { background: transparent }
+#loadingScreen[open]:not(.ready) ~ * { visibility: hidden }
 #loadingScreen::before {
   content: ""; position: absolute; inset: 0;
   background-image:
@@ -158,17 +159,18 @@
 #keplerStatus:empty { display: none }
 #container .slider { width: 100%; min-width: 0; margin: 0; cursor: pointer; accent-color: var(--accent) }
 #extras { margin-top: 14px }
-#extras label { display: flex; justify-content: space-between; padding: 8px 0; cursor: pointer }
-#extras input {
-  appearance: none; cursor: pointer; border-radius: 20px;
+#physics .switches { margin-bottom: 12px }
+.switches label { display: flex; align-items: center; gap: 10px; justify-content: space-between; padding: 8px 0; cursor: pointer }
+.switches input[type=checkbox] {
+  flex-shrink: 0; appearance: none; cursor: pointer; border-radius: 20px;
   background: #68686e; width: 34px; height: 20px; margin: 0;
 }
-#extras input::after {
+.switches input[type=checkbox]::after {
   content: ""; display: block; background: white; width: 14px; height: 14px;
   margin: 3px; border-radius: 50%; transition: transform .18s;
 }
-#extras input:checked { background: var(--accent) }
-#extras input:checked::after { transform: translateX(14px) }
+.switches input[type=checkbox]:checked { background: var(--accent) }
+.switches input[type=checkbox]:checked::after { transform: translateX(14px) }
 .formula-card { border-radius: 16px; background: var(--tint); padding: 12px; margin: 14px 0; font-size: 16px }
 #physics .formula-card span, #physics .panel-parameters span[style*="font-weight: bold"] { color: var(--accent) !important }
 #physics #newtonN1, #physics #newtonN2 { padding: 4px !important; min-width: 43px }
@@ -191,10 +193,12 @@
 #graphs {
   scroll-margin-top: 53px; margin-top: 14px; padding-top: 12px;
   --plot-bg: #060d17; --plot-ink: #afc5dd; --plot-grid: #213348;
+  --pin-line: #c19bff; --pin-alt: #8fdf9a;
   --energy-line: #55cbff; --momentum-line: #ff9975;
 }
 .theme-light #graphs {
   --plot-bg: #fff; --plot-ink: #4a4540; --plot-grid: #e6e1db;
+  --pin-line: #713eb3; --pin-alt: #196c32;
   --energy-line: #006e9d; --momentum-line: #b4470b;
 }
 .graph-buttons { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px }
@@ -315,7 +319,7 @@
 
 #container .file-tools button, #container .export-btn, .frame-actions button { gap: 6px }
 #container .file-tools svg, #container .export-btn svg, .frame-actions svg { width: 16px; height: 16px; color: var(--accent) }
-#extras label:has(:disabled) { opacity: .55; cursor: default }
+.switches label:has(:disabled) { opacity: .55; cursor: default }
 .frame-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px }
 #container .frame-actions button { flex-direction: column; padding-inline: 4px !important }
 #areaReadout, #frameTools {
@@ -332,9 +336,93 @@
 #frameTools.idle { opacity: 0; pointer-events: none }
 .clean :is(header, article, #objects, .transport, .zoom, #container, #about, #areaReadout, #labels) { display: none !important }
 .clean:has(#frameTools.idle) #space { cursor: none }
-#moon .mini { width: 43% }
 @media (max-width: 380px) {
   #container .file-tools button { padding-inline: 4px !important }
   #areaReadout { font-size: 11px }
   #objects { --slot: min(calc(82vw / var(--count)),46px) }
+}
+
+#events {
+  position: fixed; bottom: calc(var(--bottom) + 83px); left: 50%; transform: translateX(-50%);
+  display: grid; gap: 6px; justify-items: center; pointer-events: none;
+}
+#collisionNotice { white-space: pre-line; text-align: center }
+#events output { padding: 9px 16px; font-size: 12px; width: max-content; max-width: 91vw; border-radius: 18px }
+.theme-light #keys { --panel-solid:#faf8f4; --panel-text:#453e39; --ink:#211c1a; --accent:#b4470b; --line:#23191024 }
+.clean :is(#events,#lagrangeLabels) { display: none }
+#lagrangeLabels { position: fixed; inset: 0; overflow: hidden; pointer-events: none }
+#lagrangeLabels span {
+  position: absolute; color: #ffe6a4; font-size: 11px; font-weight: 700;
+  text-shadow: 0 1px 4px #000, 0 0 3px black; width: 0; height: 0;
+}
+#lagrangeLabels b {
+  position: absolute; translate: calc(var(--dx) - 50%) calc(var(--dy) - 50%); line-height: 1;
+  font-weight: 700;
+}
+#lagrangeLabels span::before {
+  content: ""; position: absolute; top: -2px; left: -2px; height: 4px; width: 4px;
+  transform: rotate(45deg); background: #ffe6a4; box-shadow: 0 0 6px #fba845;
+}
+#dateForm { margin-block: 14px }
+#dateForm label { display: block; color: var(--muted); margin-bottom: 6px }
+#container #startDate, #container #saveName { flex: 1; width: 0 }
+#saveSlot { max-width: 50% }
+#container #luminosity { width: 100px }
+#zoneRange { color: var(--accent); font-variant-numeric: tabular-nums }
+#pairControls, #zoneControls { padding: 10px; border-radius: 14px; background: var(--tint); margin: 3px 0 10px }
+#container #pairControls select { width: 0 }
+#container #compareBody { flex: 0 1 55% }
+#facts { margin: 10px 0 18px; width: 100%; font-size: 12px; border-collapse: collapse; font-variant-numeric: tabular-nums }
+#facts :is(th,td) { text-align: right; padding: 8px 1px; border-bottom: 1px solid var(--line) }
+#facts tr > :first-child { text-align: left; color: var(--muted); font-weight: 500 }
+#facts tr > :nth-child(2) { color: var(--accent) }
+#facts td { overflow-wrap: anywhere }
+#openKeys, #keys kbd { padding: 6px 12px; border: 1px solid var(--line); color: var(--accent); font-size: 12px }
+#keys {
+  color: var(--ink,#fffaf4); background: var(--panel-solid); border: 1px solid var(--line); border-radius: 24px;
+  width: min(400px,92vw); padding: 22px;
+}
+#keys::backdrop { background: #03050b88; backdrop-filter: blur(8px) }
+#keys h2 { margin: 0; font-size: 19px }
+#keys dl { display: grid; grid-template-columns: 1fr auto; margin-top: 16px }
+#keys dt { color: var(--panel-text) }
+#keys kbd { border-radius: 8px; padding: 3px 7px }
+#closeKeys { padding: 8px }
+#container .compare-actions { margin-bottom: 10px }
+#container .compare-actions button { flex: 1; padding-inline: 4px !important }
+#energyGraphPanel .plot-tabs button { padding-inline: 4px; min-width: 0 }
+#plotLegend { margin-top: 10px; display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 11px }
+#plotLegend span { overflow-wrap: anywhere }
+#plotLegend span::before { content:''; display:inline-block; width:18px; margin:0 6px 3px 0; border-top:2px solid var(--stroke) }
+#plotLegend .reference::before { border-top-style: dashed }
+#tip {
+  pointer-events: none; position: fixed; z-index: 30; max-width: min(280px,90vw);
+  padding: 7px 11px; border-radius: 10px; font: 550 12px/1.4 Manrope, sans-serif;
+  border: 1px solid var(--line); background: var(--panel-solid); color: var(--panel-text);
+  box-shadow: 0 3px 18px #0003;
+}
+@media (prefers-reduced-motion:no-preference) {
+  #controlPanel, #orbitInfoPanel, #planetEditorPanel, #about {
+    transition: opacity .16s, translate .2s ease-out, display .2s allow-discrete;
+  }
+  :is(#controlPanel,#orbitInfoPanel,#planetEditorPanel).hidden, #about[hidden] {
+    opacity: 0; translate: 15px 0; pointer-events: none;
+  }
+  @starting-style {
+    #controlPanel, #orbitInfoPanel, #planetEditorPanel, #about { opacity: 0; translate: 15px 0 }
+  }
+}
+@media (min-width:801px) and (min-aspect-ratio:1/1) and (min-height:591px) {
+  #objects { --slot: clamp(25px,calc((100vh - 265px) / var(--count) - 4px),49px); gap: 3px; max-height: calc(100vh - 215px) }
+  #objects button { flex-shrink: 0 }
+  .focus dl { margin-top: 18px }
+  .focus :is(dt,dd) { padding-block: min(1.15vh,12px) }
+}
+@media (max-width:800px), (max-aspect-ratio:1/1) {
+  #objects { max-width: 96vw; overflow: auto; scrollbar-width: none; justify-content: start }
+  #objects button { flex-shrink: 0 }
+  #objects { --slot: clamp(32px,calc(85vw / var(--count)),46px) }
+  #events { top: calc(var(--bottom) + 66px); bottom: auto }
+  .focus article dl { max-height: 166px; overflow: auto; pointer-events: auto }
+  .focus article :is(dt,dd) { padding-block: 2px }
 }

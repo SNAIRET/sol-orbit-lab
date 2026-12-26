@@ -1,8 +1,71 @@
-// Atlas meshes use display coordinates. Physics uses model coordinates.
-function createAtlasScene(chooseBody, onTextureProgress) {
+async function prepareAtlasGraphics() {
   const renderer = new THREE.WebGLRenderer({
     alpha: true, antialias: true, powerPreference: 'high-performance'
   });
+  const textures = {};
+  const icons = {};
+  const thumbnail = document.createElement('canvas');
+  thumbnail.width = 160;
+  thumbnail.height = 80;
+  const ctx = thumbnail.getContext('2d', {willReadFrequently:true});
+  ctx.imageSmoothingQuality = 'high';
+  // Upload one map per frame while the model initializes.
+  for (const [name, src] of Object.entries(surfaceMaps)) {
+    const key = name === 'earth_daymap' ? 'earth' : name;
+    const image = new Image();
+    image.src = src;
+    try {
+      await image.decode();
+    } catch {
+      throw new Error(tr('Не удалось загрузить текстуры планет'));
+    }
+    await new Promise(requestAnimationFrame);
+    const texture = new THREE.Texture(image);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.anisotropy = 4;
+    texture.needsUpdate = true;
+    renderer.initTexture(texture);
+    textures[key] = texture;
+    if (planetData[key]) {
+      ctx.drawImage(image, 0, 0, thumbnail.width, thumbnail.height);
+      icons[key] = thumbnail.toDataURL();
+    }
+  }
+  return {renderer, textures, icons};
+}
+
+const atlasSizes = {
+  sun:[55,0,0], mercury:[10,182,0], venus:[19,214,.07], earth:[24,296,.38],
+  moon:[6.55,58,.035], mars:[15,376,.38], jupiter:[64,568,-.14], saturn:[55,705,.31],
+  io:[7,88,0], europa:[6.4,118,0], ganymede:[9,155,0], callisto:[8.2,200,0],
+  uranus:[30,817,1.37], neptune:[29,925,-.34]
+};
+
+function atlasOrbitScale(data, linear) {
+  if (linear || !data.distance) return 1;
+  if (data.key === 'moon' && data.contactScale) {
+    return atlasSizes.earth[0]*METERS_PER_PIXEL/1000/meanRadiiKm.earth;
+  }
+  return atlasSizes[data.key][1]/planetData[data.key].distance;
+}
+
+function atlasRadius(data, view) {
+  const key = data.distance ? data.key : 'sun';
+  const growth = data.mergedRadius ? data.mergedRadius/meanRadiiKm[data.distance ? key : currentStarType] : 1;
+  const closePair = key === 'earth' || key === 'jupiter' || data.parent || view.lagrange;
+  const linearSize = closePair ? Math.min(.68, Math.max(.0002, (view.lagrange ? .68 : 1.3)/view.zoom)) : .68;
+  return atlasSizes[key][0]*growth*planetSizeScale*(data.sizeScale ?? 1)*(view.linear ? linearSize : 1);
+}
+
+function projectAtlasVector(out, value, center, factor, origin = center) {
+  out.copy(value);
+  if (center) out.sub(center);
+  out.multiplyScalar(factor);
+  if (origin) out.add(origin);
+}
+
+// Atlas meshes use display coordinates. Physics uses model coordinates.
+function createAtlasScene(chooseBody, {renderer, textures, icons}) {
   const canvas = renderer.domElement;
   canvas.id = 'space';
   document.querySelector('#stars').after(canvas);
@@ -13,35 +76,15 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   scene.add(system);
   const tau = Math.PI * 2;
   const vector = (x, y, z) => new THREE.Vector3(x, y, z);
-  const sizes = {
-    sun:[55,0,0], mercury:[10,182,0], venus:[19,214,.07], earth:[24,296,.38],
-    moon:[6.55,58,.035], mars:[15,376,.38], jupiter:[64,568,-.14], saturn:[55,705,.31],
-    uranus:[30,817,1.37], neptune:[29,925,-.34]
-  };
   const view = {
     mode:'system', selected:0, yaw:0, pitch:.34, zoom:1, panX:0, panY:0,
-    rocks:true, linear:false, habitable:false, history:false, areas:false
+    rocks:true, visualCollisions:false, linear:false, habitable:false, history:false, areas:false
   };
   const invalidate = invalidateScene;
-  const textures = {};
-  function textureSource(key) {
-    return surfaceMaps[key === 'earth' ? 'earth_daymap' : key];
-  }
-  const manager = new THREE.LoadingManager();
-  manager.onProgress = (_, loaded, total) => onTextureProgress(loaded / total);
-  const ready = new Promise((resolve, reject) => {
-    manager.onLoad = resolve;
-    manager.onError = () => reject(new Error(tr('Не удалось загрузить текстуры планет')));
-  });
-  const loader = new THREE.TextureLoader(manager);
   function map(key) {
-    if (!textures[key]) {
-      const texture = loader.load(textureSource(key), () => invalidate());
-      texture.wrapS = THREE.RepeatWrapping;
-      texture.anisotropy = 4;
-      textures[key] = texture;
-    }
-    return textures[key];
+    const texture = textures[key];
+    if (!texture) throw new Error(tr('Не удалось загрузить текстуры планет'));
+    return texture;
   }
 
   const smallSphere = new THREE.SphereGeometry(1, 32, 20);
@@ -49,12 +92,14 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   const sphere = new THREE.SphereGeometry(1, 128, 80);
   function globe(key) {
     return new THREE.Mesh(sphere, new THREE.ShaderMaterial({
-      defines: { [key.toUpperCase()]: 1 },
+      defines: ['sun','earth','jupiter','venus','saturn','neptune','moon'].includes(key)
+        ? { [key.toUpperCase()]: 1 } : {},
       uniforms: {
         shadowMapRing: { value: key === 'saturn' ? map('saturn_ring_alpha') : null },
         surface: { value: map(key) },
         night: { value: key === 'earth' ? map('earth_nightmap') : null },
         clouds: { value: key === 'earth' ? map('earth_clouds') : null },
+        cloudPhase: {value:0}, shadowOffset:{value:vector()}, shadowRadii:{value:new THREE.Vector2()},
         dwarf: {value: false}, light: { value: vector(0, 0, 1) }
       },
       vertexShader: `
@@ -73,6 +118,9 @@ function createAtlasScene(chooseBody, onTextureProgress) {
         varying vec3 axis;
         uniform sampler2D surface, night, clouds, shadowMapRing;
         uniform vec3 light;
+        uniform float cloudPhase;
+        uniform vec2 shadowRadii;
+        uniform vec3 shadowOffset;
         uniform bool dwarf;
         void main(){
           vec3 N = normalize(n);
@@ -90,7 +138,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
             vec3 air = albedo * .42;
             vec3 lights = vec3(0.);
             #ifdef EARTH
-              float cloud = texture2D(clouds,tex).r;
+              float cloud = texture2D(clouds,vec2(tex.x+cloudPhase*(1.+.13*sin(11.*tex.y)),tex.y)).r;
               albedo = mix(albedo * vec3(.84,1.1,1.4),vec3(1.),cloud);
               air = vec3(.22,.61,1.35);
               lights = texture2D(night,tex).rgb*(1.-lit)*.95;
@@ -121,6 +169,17 @@ function createAtlasScene(chooseBody, onTextureProgress) {
             vec3 color = albedo * diffuse * vec3(1.06,1.,.96) + lights;
             color += air * rim * (.21+lit*1.12);
             color += vec3(.015,.017,.027)*(1.-lit);
+            #if defined(EARTH) || defined(MOON)
+            if (shadowRadii.y>0. && mu>0.) {
+              float dist = length(N - light*mu + shadowOffset);
+              float shadow = 1. - smoothstep(abs(shadowRadii.x),shadowRadii.y,dist);
+              #ifdef MOON
+                color = mix(color, color*vec3(.52,.09,.038), shadow);
+              #else
+                color *= 1.-shadow*(shadowRadii.x<0. ? .79 : .97);
+              #endif
+            }
+            #endif
             gl_FragColor = vec4(color, 1.);
           #endif
         }`
@@ -192,12 +251,15 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   const study = createStudyLayers(overlays, behindBodies);
   function createBody(key) {
     const texture = key.startsWith('star') ? 'sun' : key;
-    const [radius, a, tilt] = sizes[texture];
+    const [radius, a, tilt] = atlasSizes[texture];
     const group = new THREE.Group();
     const mesh = globe(texture);
     group.add(mesh);
     if (key === 'saturn') group.add(saturnRing(mesh.material.uniforms.light));
-    if (!a) group.add(corona());
+    if (!a) {
+      group.add(corona());
+      mesh.add(prominences(randomSequence(374 + key.length)));
+    }
     group.rotation.z = tilt;
     system.add(group);
     const label = document.createElement('button');
@@ -206,7 +268,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     button.id = key;
     const img = document.createElement('div');
     img.className = 'mini';
-    img.style.backgroundImage = 'url('+textureSource(texture)+')';
+    img.style.backgroundImage = 'url('+icons[texture]+')';
     button.append(img);
     const b = {key, mesh, group, radius, a, label, button, screen: {x:0, y:0, z:0, r:0}};
     label.onclick = button.onclick = () => chooseBody(b.source);
@@ -219,9 +281,76 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       b.button.setAttribute('aria-label', name);
     }
   }
+  const dock = document.querySelector('#objects');
+  let openFamily, closeTimer;
+  function closeSatellites(restoreFocus = false) {
+    clearTimeout(closeTimer);
+    if (!openFamily) return false;
+    const [planet, menu] = openFamily.children;
+    if (restoreFocus) planet.focus({preventScroll:true});
+    planet.setAttribute('aria-expanded','false');
+    menu.hidePopover();
+    openFamily = null;
+    return true;
+  }
+  function showSatellites(family) {
+    clearTimeout(closeTimer);
+    if (family === openFamily) return;
+    closeSatellites();
+    openFamily = family;
+    const [planet, menu] = family.children;
+    planet.setAttribute('aria-expanded','true');
+    menu.showPopover();
+    const horizontal = getComputedStyle(dock).flexDirection === 'row';
+    const r = planet.getBoundingClientRect();
+    const x = horizontal ? r.left+(r.width-menu.offsetWidth)/2 : r.right+12;
+    const edge = horizontal && view.mode!=='focus' ? document.querySelector('article').getBoundingClientRect().top : r.top;
+    const y = horizontal ? edge-menu.offsetHeight-12 : r.top+(r.height-menu.offsetHeight)/2;
+    menu.style.left = Math.max(6, Math.min(innerWidth-menu.offsetWidth-6,x))+'px';
+    menu.style.top = Math.max(6, Math.min(innerHeight-menu.offsetHeight-6,y))+'px';
+  }
+  function familyGroup(parent, moons) {
+    const family = document.createElement('div');
+    family.className = 'family';
+    const menu = document.createElement('div');
+    menu.id = parent.id+'-satellites';
+    menu.className = 'satellites glass';
+    menu.popover = 'manual';
+    menu.setAttribute('role','group');
+    menu.setAttribute('aria-labelledby',parent.id);
+    parent.setAttribute('aria-expanded','false');
+    parent.setAttribute('aria-controls',menu.id);
+    menu.append(...moons);
+    family.append(parent,menu);
+    family.onpointerenter = e => {
+      if (e.pointerType === 'mouse') showSatellites(family);
+    };
+    family.onpointerleave = e => {
+      if (e.pointerType === 'mouse' && !family.matches(':has(:focus-visible)')) {
+        closeTimer = setTimeout(() => closeSatellites(),240);
+      }
+    };
+    family.onfocusin = e => {
+      if (e.target.matches(':focus-visible')) showSatellites(family);
+    };
+    family.onfocusout = e => {
+      if (!family.contains(e.relatedTarget) && openFamily === family) closeSatellites();
+    };
+    family.onclick = e => {
+      if (menu.contains(e.target)) closeSatellites(e.detail===0);
+      else if (e.pointerType==='touch' && openFamily===family) closeSatellites();
+      else showSatellites(family);
+    };
+    return family;
+  }
+  document.addEventListener('pointerdown',e => {
+    if (openFamily && !openFamily.contains(e.target)) closeSatellites();
+  },true);
+  window.addEventListener('resize',() => closeSatellites());
+  dock.onscroll = () => closeSatellites();
   function catalog() {
+    closeSatellites();
     const labels = document.querySelector('#labels');
-    const dock = document.querySelector('#objects');
     dock.replaceChildren();
     labels.replaceChildren();
     for (const b of bodies) {
@@ -235,12 +364,16 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       const b = cache.get(data.key);
       Object.assign(b,{data, source});
       b.button.classList.toggle('dwarf',!b.a && currentStarType === 'redDwarf');
-      dock.append(b.button);
       labels.append(b.label);
       bodies.push(b);
     }
+    for (const b of bodies) {
+      if (b.data.parent) continue;
+      const moons = bodies.filter(m => m.data.parent === b.key).map(m => m.button);
+      dock.append(moons.length ? familyGroup(b.button,moons) : b.button);
+    }
     updateNames();
-    dock.style.setProperty('--count',bodies.length);
+    dock.style.setProperty('--count',dock.childElementCount);
     invalidate();
   }
 
@@ -249,14 +382,13 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     if (line.parent !== overlays) {
       overlays.add(line);
       line.material.depthWrite = false;
-      if (key === 'orbit') line.material.onBeforeCompile = behindBodies;
+      line.material.onBeforeCompile = behindBodies;
     }
     line.scale.setScalar(factor);
     if (key === 'orbit') {
       line.material.color.setHex(active ? 0xff904b : 0xbec4d0);
       line.material.opacity = active ? .8 : .28;
     } else {
-      line.material.scale = factor;
       line.material.color.setHex(active ? 0x7ce1ff : b.data.color);
     }
   }
@@ -339,28 +471,78 @@ function createAtlasScene(chooseBody, onTextureProgress) {
   resize();
 
   const v = new THREE.Vector3();
-  let flight = null;
+  let flight = null, approachStart, plasmaTime = 0, previousRender = performance.now();
+  function approach() {
+    const s = bodies[view.selected].screen;
+    if (!s.r || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    approachStart = {time:performance.now(),x:s.x-width/2,y:height/2-s.y,r:s.r};
+    invalidate();
+  }
   function moveCamera(animate) {
+    approachStart = null;
     flight = animate && !matchMedia('(prefers-reduced-motion: reduce)').matches
       ? {from: system.position.clone(), start: performance.now()} : null;
     invalidate();
   }
-  function orbitScale(body) {
-    return !body.a || view.linear ? 1 : body.a/planetData[body.key].distance;
+  const origin = vector(), zero = vector();
+  const markers = getCachedElement('lagrangeLabels');
+  const eclipseNotice = getCachedElement('eclipseNotice');
+  for (let i=1;i<=5;i++) {
+    const point = document.createElement('span');
+    const name = document.createElement('b');
+    name.textContent = 'L'+i;
+    point.append(name);
+    markers.append(point);
   }
-  const origin = vector();
+  const markerBounds = [];
+  function drawLagrange() {
+    const enabled = view.lagrange && view.linear && !view.clean && view.mode !== 'focus';
+    const points = enabled ? lagrangePoints(...view.pair) : [];
+    markers.hidden = !points.length;
+    const used = [];
+    markerBounds.length = 0;
+    const close = points[0] && points[0].distanceTo(points[1])*scale<45;
+    points.forEach((p,i) => {
+      p.applyEuler(system.rotation).multiplyScalar(scale).add(system.position);
+      const el = markers.children[i];
+      const x = width/2+p.x, y = height/2-p.y;
+      el.style.left = x+'px';
+      el.style.top = y+'px';
+      const dx = close && i<2 ? (i ? 24 : -24) : 0;
+      let dy = close && i<2 ? -25 : 13;
+      while (used.some(([a,b])=>Math.abs(a-x-dx)<21 && Math.abs(b-y-dy)<16)) dy+=17;
+      used.push([x+dx,y+dy]);
+      el.style.setProperty('--dx',dx+'px');
+      el.style.setProperty('--dy',dy+'px');
+      markerBounds.push({left:x+dx-10,right:x+dx+10,top:y+dy-9,bottom:y+dy+9});
+    });
+  }
+  function detectEclipse() {
+    const sun = findBody('sun'), earth = findBody('earth'), moon = findBody('moon');
+    const result = eclipseGeometry(sun,moon,earth) || eclipseGeometry(sun,earth,moon);
+    eclipseNotice.hidden = !result;
+    if (result) {
+      const text = tr(result.solar ? 'Солнечное затмение' : 'Лунное затмение') + ' · ' + tr(result.kind);
+      if (eclipseNotice.textContent !== text) eclipseNotice.textContent = text;
+    }
+    return result;
+  }
   function projectPosition(body, result) {
     const center = body.a ? orbitCenter(body.source) : body.source;
-    origin.copy(center.position);
+    origin.copy(center?.position || zero);
     if (body.data.parent && !view.linear) {
       const parent = cache.get(body.data.parent);
       const star = getNearestStar(parent.source);
-      origin.sub(star.position).multiplyScalar(orbitScale(parent)).add(star.position);
+      const anchor = star?.position || zero;
+      origin.sub(anchor).multiplyScalar(atlasOrbitScale(parent.data, view.linear)).add(anchor);
     }
-    result.copy(body.source.position).sub(center.position).multiplyScalar(orbitScale(body)).add(origin);
+    projectAtlasVector(result, body.source.position, center?.position, atlasOrbitScale(body.data, view.linear), origin);
     return center;
   }
   function render() {
+    const now = performance.now();
+    if (!isPaused) plasmaTime += Math.min(now-previousRender,100)/1000;
+    previousRender = now;
     const focus = view.mode === 'focus', top = view.mode === 'top';
     const tilt = top ? Math.PI/2 : view.pitch;
     system.rotation.set(tilt, view.yaw, focus || top ? 0 : .115,'ZXY');
@@ -368,14 +550,24 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       : Math.min(width/(mobile ? 1310 : 1440),height/840);
     const body = bodies[view.selected];
     const focusWidth = width*(mobile ? .84 : .54);
-    const focusHeight = view.clean ? height*.82 : mobile ? Math.max(75,height-465) : height*.63;
+    const focusHeight = view.clean ? height*.82 : mobile ? Math.max(75,height-488) : height*.63;
     const radius = body.key === 'saturn' ? Math.min(focusWidth*.218,focusHeight*.39)
       : Math.min(focusWidth*.43,focusHeight*.48);
     scale = view.zoom*(focus ? Math.max(40,radius)/body.radius : base);
-    system.scale.setScalar(scale);
-    centerY = view.follow ? 0 : mobile ? (focus ? 150 : 85) : 12;
+    centerY = view.follow ? 0 : mobile ? (focus ? 163 : 85) : 12;
     if (view.clean) centerY = 0;
     system.position.set(focus && !mobile && !view.clean ? width*.16 : 0,centerY,0);
+    if (focus && approachStart) {
+      const t = Math.min(1, (performance.now()-approachStart.time)/740);
+      const progress = t*t*(3-2*t);
+      system.position.x += (approachStart.x-system.position.x)*(1-progress);
+      system.position.y += (approachStart.y-system.position.y)*(1-progress);
+      const initial = Math.max(.01,approachStart.r/body.radius);
+      scale = initial*(scale/initial)**progress;
+      if (t<1) invalidate();
+      else approachStart = null;
+    }
+    system.scale.setScalar(scale);
     if (view.follow) {
       projectPosition(body,v);
       v.applyEuler(system.rotation).multiplyScalar(scale);
@@ -389,6 +581,8 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     }
     system.position.x += view.panX;
     system.position.y -= view.panY;
+    drawLagrange();
+    const eclipse = detectEclipse();
     centerOfMassMarker.scale.setScalar(Math.max(1,2/scale));
     overlays.visible = !focus;
     belt.visible = !focus && view.rocks && currentStarCount === 1;
@@ -402,7 +596,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       if (!names && !label.hidden) label.hidden = true;
       group.visible = !focus || active;
       if (!group.visible) continue;
-      const factor = orbitScale(b);
+      const factor = atlasOrbitScale(data, view.linear);
       const center = projectPosition(b,group.position);
       const star = data.parent ? getNearestStar(source) : center;
       if (active) study.updateLayers(view,b,factor,origin);
@@ -412,9 +606,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
         if (data.dynamicOrbit?.visible) data.dynamicOrbit.position.copy(origin);
         study.updateTrack(b,view.history,active,factor,origin);
       }
-      const earthPair = key === 'earth' || key === 'moon';
-      const linearSize = earthPair ? Math.min(.68, Math.max(.005, 2.04 / view.zoom)) : .68;
-      const size = focus ? b.radius : b.radius*planetSizeScale*(data.sizeScale ?? 1)*(view.linear ? linearSize : 1);
+      const size = focus ? b.radius : atlasRadius(data, view);
       const pixelRadius = size * scale * renderer.getPixelRatio();
       mesh.geometry = focus || pixelRadius > 90 ? sphere : pixelRadius > 24 ? mediumSphere : smallSphere;
       group.scale.setScalar(size);
@@ -422,6 +614,10 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       if (!b.a) {
         const dwarf = currentStarType === 'redDwarf';
         mesh.material.uniforms.dwarf.value = dwarf;
+        const loops = mesh.children[0];
+        loops.visible = pixelRadius>10;
+        loops.material.uniforms.phase.value = plasmaTime;
+        loops.material.uniforms.tint.value.setHex(dwarf ? 0xff3018 : 0xff993c);
         group.children[1].material.color.setHex(dwarf ? 0xff4840 : 0xffffff);
       }
       projectLine(b,'orbit',data.predefinedOrbit,factor,active);
@@ -440,7 +636,9 @@ function createAtlasScene(chooseBody, onTextureProgress) {
         arrow.position.copy(group.position);
       }
       mesh.rotation.y = -1.6+source.rotation.y;
-      const light = mesh.material.uniforms.light.value;
+      const uniforms = mesh.material.uniforms;
+      const light = uniforms.light.value;
+      if (key === 'earth') uniforms.cloudPhase.value = (currentTime*.078)%1;
       if (focus) {
         light.set(-.84,key === 'saturn' ? .09 : .44,.31).normalize();
       } else {
@@ -450,9 +648,17 @@ function createAtlasScene(chooseBody, onTextureProgress) {
         b.screen.y = y;
         b.screen.z = v.z;
         b.screen.r = size * scale;
-        light.subVectors(star.position,source.position).applyEuler(system.rotation).normalize();
+        if (star) light.subVectors(star.position,source.position).applyEuler(system.rotation).normalize();
+        else light.set(-.45,.3,.65);
         light.set(light.x-.16,light.y+.43,.34+light.z*.28).normalize();
       }
+      if (eclipse?.receiver === source) {
+        const direction = eclipse.axis.clone().negate().applyEuler(system.rotation);
+        if (focus) light.set(-.26,.18,1).normalize();
+        const rotation = new THREE.Quaternion().setFromUnitVectors(direction, light);
+        uniforms.shadowOffset.value.copy(eclipse.offset).applyEuler(system.rotation).applyQuaternion(rotation);
+        uniforms.shadowRadii.value.set(eclipse.inner,eclipse.outer);
+      } else uniforms.shadowRadii.value.set(0,0);
     }
     if (names) layoutLabels();
     renderer.render(scene, camera);
@@ -469,7 +675,7 @@ function createAtlasScene(chooseBody, onTextureProgress) {
       document.querySelector('#labels').style.setProperty('--size',font+'px');
       currentFont = font;
     }
-    const taken = blockers.slice();
+    const taken = blockers.concat(markerBounds);
     for (const b of bodies) {
       const {x,y,r} = b.screen;
       taken.push({left:x-r, right:x+r, top:y-r, bottom:y+r});
@@ -528,5 +734,103 @@ function createAtlasScene(chooseBody, onTextureProgress) {
     ctx.drawImage(canvas, 0, 0);
     return new Promise(resolve => image.toBlob(resolve, 'image/png'));
   }
-  return {bodies, view, canvas, catalog, updateNames, render, hit, invalidate, defaultPitch, ready, moveCamera, captureFrame};
+  async function compile() {
+    for (const body of bodies) {
+      await new Promise(requestAnimationFrame);
+      renderer.compile(body.group, camera);
+    }
+  }
+  return {compile, bodies, view, closeSatellites, canvas, catalog, updateNames, render, hit, invalidate, defaultPitch, moveCamera, approach, captureFrame};
+}
+
+// A bundle of curved field lines anchored in the rotating star's local coordinates.
+function prominences(random) {
+  const geometry = new THREE.BufferGeometry();
+  const positions = [], tangents = [], params = [], indices = [];
+  const segments = 48;
+  const count = 23;
+  for (let i=0; i<count; i++) {
+    const y = 1 - 2*(i+.5)/count;
+    const lon = i*2.39996 + random()*.32;
+    const radius = Math.sqrt(1-y*y);
+    const normal = new THREE.Vector3(radius*Math.cos(lon),y,radius*Math.sin(lon));
+    const across = new THREE.Vector3(-Math.sin(lon),0,Math.cos(lon))
+      .applyAxisAngle(normal,random()*Math.PI);
+    const along = normal.clone().cross(across);
+    const height = .027+.14*random()**2;
+    const span = height*(.42+.61*random());
+    const lean = (random()-.5)*height*1.4;
+    const phase = random()*Math.PI*2;
+    for (let strand=0; strand<9; strand++) {
+      const glow = strand===0;
+      const offset = glow ? 0 : random()-.5;
+      const spread = glow ? 0 : random()-.5;
+      const width = glow ? .045 : .003+random()*.009;
+      const base = positions.length/3;
+      const arc = [];
+      for (let k=0; k<=segments; k++) {
+        const t = k/segments;
+        const angle = Math.PI*t;
+        const lift = Math.sin(angle);
+        const twist = phase+angle*2.4+offset*1.8;
+        const lateral = offset*Math.cos(twist)-spread*Math.sin(twist);
+        const depth = offset*Math.sin(twist)+spread*Math.cos(twist);
+        const direction = normal.clone()
+          .addScaledVector(across, -span*Math.cos(angle)+lift*(lean+lateral*.044))
+          .addScaledVector(along, depth*.033+lift*.032*Math.sin(twist)).normalize();
+        const h = height*lift*(1+.61*offset+.18*Math.sin(twist+.6)+.034*Math.sin(4*twist))-.007;
+        arc.push(direction.multiplyScalar(1+h));
+      }
+      for (let k=0; k<=segments; k++) {
+        const tangent = arc[Math.min(k+1,segments)].clone().sub(arc[Math.max(0,k-1)]).normalize();
+        for (const side of [-1,1]) {
+          positions.push(...arc[k].toArray());
+          tangents.push(...tangent.toArray());
+          params.push(side*width,k/segments,phase+offset,glow ? .25 : .29);
+        }
+        if (k<segments) {
+          const n = base+k*2;
+          indices.push(n,n+1,n+2,n+2,n+1,n+3);
+        }
+      }
+    }
+  }
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+  geometry.setAttribute('direction',new THREE.Float32BufferAttribute(tangents,3));
+  geometry.setAttribute('strand',new THREE.Float32BufferAttribute(params,4));
+  geometry.setIndex(indices);
+  const material = new THREE.ShaderMaterial({
+    transparent:true, side:THREE.DoubleSide, depthWrite:false, blending:THREE.AdditiveBlending,
+    uniforms:{phase:{value:0},tint:{value:new THREE.Color(0xff993c)}},
+    vertexShader:`
+      attribute vec3 direction;
+      attribute vec4 strand;
+      uniform float phase;
+      varying vec3 plasma;
+      void main(){
+        float t = strand.y;
+        float seed = strand.z;
+        float wave = sin(3.14159*t);
+        float breath = sin(phase*.71+seed)+.36*sin(phase*1.6+seed+7.*t);
+        vec3 p = position*(1.+wave*.014*breath);
+        vec4 eye = modelViewMatrix*vec4(p,1.);
+        vec3 tangent = mat3(modelViewMatrix)*direction;
+        vec2 perp = normalize(vec2(-tangent.y,tangent.x)+vec2(.000001));
+        float scale = length(modelViewMatrix[0].xyz);
+        eye.xy += perp*strand.x*scale*(1.18-.35*wave);
+        float fade = smoothstep(.77,1.0,length((mat3(modelViewMatrix)*p).xy)/scale);
+        plasma = vec3(sign(strand.x),strand.w*mix(.07,1.,fade),seed+t*8.);
+        gl_Position = projectionMatrix*eye;
+      }`,
+    fragmentShader:`
+      varying vec3 plasma;
+      uniform float phase;
+      uniform vec3 tint;
+      void main(){
+        float core = exp(-4.*plasma.x*plasma.x);
+        float pulse = .73+.19*sin(plasma.z-2.1*phase)+.08*cos(5.*plasma.z+phase);
+        gl_FragColor = vec4(tint*vec3(1.,.74,.56),core*pulse*plasma.y);
+      }`
+  });
+  return new THREE.Mesh(geometry,material);
 }

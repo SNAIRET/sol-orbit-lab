@@ -1,6 +1,6 @@
-function setupAtlas(onTextureProgress) {
+function setupAtlas(graphics) {
   const $ = selector => document.querySelector(selector);
-  const atlas = createAtlasScene(chooseBody, onTextureProgress);
+  const atlas = createAtlasScene(chooseBody, graphics);
   const {bodies,view,canvas,invalidate} = atlas;
   const control = $('#controlPanel');
   const drawer = $('#drawerHeader');
@@ -97,14 +97,16 @@ function setupAtlas(onTextureProgress) {
     $('#about').hidden = !open;
   };
   function syncLayers() {
-    const unavailable = currentStarCount !== 1 || currentStarType !== 'sun';
+    const unavailable = currentStarCount !== 1;
     $('#habitable').disabled = unavailable;
     if (unavailable || !view.linear) view.habitable = $('#habitable').checked = false;
+    if (atlasUI) updateStudyLayers();
   }
-  for (const layer of ['linear','rocks','history','areas','habitable']) {
+  for (const layer of ['linear','rocks','history','areas','habitable','lagrange']) {
     $('#'+layer).onchange = e => {
       view[layer] = e.target.checked;
-      if (layer === 'habitable' && view.habitable && !view.linear) {
+      if (view[layer] && view.mode === 'focus') mode('top');
+      if ((layer === 'habitable' || layer === 'lagrange') && view[layer] && !view.linear) {
         view.linear = $('#linear').checked = true;
         reset();
       }
@@ -113,6 +115,9 @@ function setupAtlas(onTextureProgress) {
       invalidate();
     };
   }
+  $('#visualCollisions').onchange = e => {
+    view.visualCollisions = e.target.checked;
+  };
   $('#skybox').onchange = e => {
     $('#stars').hidden = !e.target.checked;
     invalidate();
@@ -141,7 +146,8 @@ function setupAtlas(onTextureProgress) {
 
   const types = ['Жёлтый карлик','Планета земной группы','Газовый гигант','Ледяной гигант'];
   const format = value => value.toLocaleString(language === 'en' ? 'en-US' : 'ru-RU',{maximumFractionDigits:2});
-  const speeds = [1,5,10,25,50,100,250,500,1000];
+  const maxSpeed = Number($('#timeSpeed').max);
+  const speeds = [1,5,10,25,50,100,250,500,1000,2500,5000,maxSpeed];
   function changeSpeed(increase) {
     if (realTimeMode) $('#realTimeBtn').click();
     const speed = increase ? speeds.find(v=>v>timeSpeed) : speeds.findLast(v=>v<timeSpeed);
@@ -172,7 +178,7 @@ function setupAtlas(onTextureProgress) {
       view.selected = planets.indexOf(selectedPlanet);
       const key = selectedPlanet.userData.key;
       $('#type').textContent = tr(!selectedPlanet.userData.distance
-        ? (currentStarType === 'redDwarf' ? 'Красный карлик' : types[0]) : key === 'moon' ? 'Спутник Земли'
+        ? (currentStarType === 'redDwarf' ? 'Красный карлик' : types[0]) : selectedPlanet.userData.parent ? (key === 'moon' ? 'Спутник Земли' : 'Спутник Юпитера')
         : types[['jupiter','saturn'].includes(key) ? 2 : ['uranus','neptune'].includes(key) ? 3 : 1]);
       if (activeGraph === 'orbitGraphPanel') refreshGraph();
       $('article h1').textContent = tr(selectedPlanet.userData.name);
@@ -185,7 +191,7 @@ function setupAtlas(onTextureProgress) {
     const text = realTimeMode ? '1:1' : timeSpeed+'×';
     if ($('#speedMenu span').textContent !== text) $('#speedMenu span').textContent = text;
     const slower = $('#slower'), faster = $('#faster');
-    const min = realTimeMode || timeSpeed <= 1, max = !realTimeMode && timeSpeed >= 1000;
+    const min = realTimeMode || timeSpeed <= 1, max = !realTimeMode && timeSpeed >= maxSpeed;
     if (slower.disabled !== min) slower.disabled = min;
     if (faster.disabled !== max) faster.disabled = max;
     const day = tr('День')+' '+(Math.floor(currentTime)+1);
@@ -194,6 +200,7 @@ function setupAtlas(onTextureProgress) {
     if (!isPaused && performance.now()-lastStatsTime < 100 && lastStats) return;
     lastStatsTime = performance.now();
     const data = selectedPlanet.userData;
+    const facts = bodyFacts(data);
     const [mass,power] = getInertialMass(data).toExponential(2).split('e+');
     const days = getCurrentPeriodDays(selectedPlanet,calculateOrbitEllipse(selectedPlanet));
     const stats = [
@@ -202,6 +209,9 @@ function setupAtlas(onTextureProgress) {
         ['Период обращения',Number.isFinite(days) && days>0 ? format(days)+' '+tr('сут') : '—']
       ] : []),
       ['Период вращения',format(Math.abs(data.rotationPeriod)*24)+' '+tr('ч')],
+      ['Радиус',format(facts.radius)+' '+tr('км')],
+      ['Плотность',format(facts.density)+' '+tr('г/см³')],
+      ['Ускорение g',format(facts.gravity)+' '+tr('м/с²')],
       ['Масса',format(Number(mass))+' × 10<sup>'+power+'</sup> '+tr('кг')]
     ].map(([name,value]) => '<dt>'+tr(name)+'</dt><dd>'+value+'</dd>').join('');
     if (lastStats !== stats) $('article dl').innerHTML = lastStats = stats;
@@ -257,13 +267,15 @@ function setupAtlas(onTextureProgress) {
     document.querySelectorAll('[data-mode]').forEach(button =>
       button.setAttribute('aria-pressed',button.dataset.mode === name));
     reset();
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      $('#space').animate([{opacity:.35,transform:'scale(.97)'},{opacity:1,transform:'scale(1)'}],{duration:350,easing:'ease-out'});
+    if (name !== 'focus' && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      $('#space').animate([{opacity:.35},{opacity:1}],{duration:220,easing:'ease-out'});
     }
   }
   function changeMode(name) {
+    const fly = name === 'focus' && view.mode !== 'focus';
     hideDrawers();
     mode(name);
+    if (fly) atlas.approach();
     saveView();
   }
   document.querySelectorAll('[data-mode]').forEach(b => {
@@ -299,6 +311,7 @@ function setupAtlas(onTextureProgress) {
   }
   function setClean(enabled, cinematic = false) {
     hideDrawers();
+    atlas.closeSatellites();
     view.clean = enabled;
     document.body.classList.toggle('clean',enabled);
     frameTools.hidden = !enabled;
@@ -383,7 +396,13 @@ function setupAtlas(onTextureProgress) {
     if (firstPick) chooseBody(firstPick);
   };
   document.addEventListener('keydown',e => {
-    if (document.getElementById('loadingScreen')) return;
+    if (document.getElementById('loadingScreen') || $('#keys').open) return;
+    if (e.key === 'Escape' && atlas.closeSatellites(!!e.target.closest('#objects'))) return;
+    if (e.key === '?' && !e.target.closest('input,select,textarea')) {
+      e.preventDefault();
+      $('#keys').showModal();
+      return;
+    }
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.key === 'Escape' && view.clean) return setClean(false);
     if (!e.target.closest('input,select,textarea') && !e.repeat) {
@@ -402,6 +421,7 @@ function setupAtlas(onTextureProgress) {
       return;
     }
     if (e.target.closest('input,select,textarea')) return;
+    if (e.code === 'Space' && e.target.closest('#objects button:focus-visible')) return;
     if (e.code === 'Space' && !e.repeat) {
       e.preventDefault();
       $('#play').click();
@@ -414,11 +434,30 @@ function setupAtlas(onTextureProgress) {
   },true);
   function startExperiment(key) {
     hideDrawers();
-    view.linear = $('#linear').checked = key !== 'moon';
+    view.linear = $('#linear').checked = !['moon','jovian'].includes(key);
+    view.lagrange = $('#lagrange').checked = false;
+    view.habitable = $('#habitable').checked = false;
     syncLayers();
     if (key === 'binary' || key === 'triple') {
       mode('top');
       zoom(2.9);
+      return;
+    }
+    if (key === 'solar' || key === 'lunar') {
+      chooseBody(findBody(key === 'solar' ? 'earth' : 'moon'));
+      mode('focus');
+      return;
+    }
+    if (key === 'impact' || key === 'jovian') {
+      mode('top');
+      chooseBody(findBody(key === 'impact' ? 'earth' : 'jupiter'));
+      if (key === 'impact') {
+        view.linear = $('#linear').checked = false;
+        const offset = findBody('moon').position.clone().sub(selectedPlanet.position);
+        view.yaw = Math.atan2(offset.z,offset.x);
+        zoom(6.4);
+      } else zoom(3.4);
+      atlas.moveCamera(false);
       return;
     }
     if (key === 'moon') {
@@ -465,5 +504,16 @@ function setupAtlas(onTextureProgress) {
     for (const id of ['pitch','yaw','panX','panY']) view[id] = camera[id];
     zoom(camera.zoom);
   }
-  return {sync, mode, catalog, render, startExperiment, restoreCamera, view, ready:atlas.ready};
+  function framePair() {
+    const [a,b] = view.pair;
+    if (!a || !b) return;
+    hideDrawers();
+    mode('top');
+    chooseBody(a);
+    atlas.moveCamera(false);
+    const base = Math.min(innerWidth*.00049,Math.max(150,innerHeight-295)*.00051);
+    zoom(.29*Math.min(innerWidth,innerHeight)/(base*a.position.distanceTo(b.position)));
+    saveView();
+  }
+  return {compile:atlas.compile, sync, mode, framePair, catalog, render, startExperiment, restoreCamera, view};
 }

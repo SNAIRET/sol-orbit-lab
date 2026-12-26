@@ -29,12 +29,12 @@ const MIN_VECTOR_LENGTH = 5;
 const MAX_VECTOR_LENGTH = 220;
 let vectorScaleFactor = 3;
 const STAR_SOFTENING = 20;
-const FORCE_CUTOFF = 0.01;
+const FORCE_CUTOFF = 1e-5;
 let maxPairFrequencySquared = 0;
 const TWO_PI = Math.PI * 2;
 const MAX_SUBSTEP_DT = 2.5;
-const MAX_SUBSTEPS = 64;
-const TRAIL_SEGMENTS = 360;
+const MAX_SUBSTEPS = 128;
+const TRAIL_SEGMENTS = 720;
 let stepLimited = false;
 let accelScratch = new Float64Array(0);
 let relativeMassCache = new Float64Array(0);
@@ -416,14 +416,148 @@ function updateVectorVisuals() {
     });
 }
 
+function physicalRadiusKm(data) {
+    return data.mergedRadius ?? meanRadiiKm[data.distance ? data.key : currentStarType];
+}
+
+function bodyFacts(d) {
+    const radius = physicalRadiusKm(d), mass = getInertialMass(d);
+    return {radius, mass, density:mass/(4*Math.PI/3*radius**3*1e12), gravity:6.67430e-11*mass/(radius*1000)**2};
+}
+
+// A Verlet drift is parabolic. Bound its deviation from the chord before subdividing.
+function contactTime(x,y,z,vx,vy,vz,ax,ay,az,r,dt) {
+    const c = x*x+y*y+z*z-r*r;
+    if (c <= 0) return 0;
+    const half = dt/2;
+    const dx = vx+half*ax, dy = vy+half*ay, dz = vz+half*az;
+    const speed2 = dx*dx+dy*dy+dz*dz;
+    const dot = x*dx+y*dy+z*dz;
+    const t = speed2 ? Math.max(0, Math.min(dt, -dot/speed2)) : 0;
+    const px = x+t*dx, py = y+t*dy, pz = z+t*dz;
+    const error = Math.sqrt(ax*ax+ay*ay+az*az)*dt*dt/8;
+    if (!Number.isFinite(c+error) || px*px+py*py+pz*pz > (r+error)*(r+error)) return Infinity;
+    if (error <= r*1e-10) {
+        const discriminant = dot*dot-c*speed2;
+        return dot < 0 && discriminant >= 0 ? c/(-dot+Math.sqrt(discriminant)) : Infinity;
+    }
+    const first = contactTime(x,y,z,vx,vy,vz,ax,ay,az,r,half);
+    if (first <= half) return first;
+    return half + contactTime(x+half*(vx+half*ax/2), y+half*(vy+half*ay/2), z+half*(vz+half*az/2),
+        vx+half*ax, vy+half*ay, vz+half*az, ax,ay,az,r,half);
+}
+
+function impactTime(dt, p, u, q, v, r) {
+    const x = q.x-p.x, y = q.y-p.y, z = q.z-p.z;
+    const c = x*x+y*y+z*z-r*r;
+    if (c <= 0) return 0;
+    const vx = v.velocity.x-u.velocity.x, vy = v.velocity.y-u.velocity.y, vz = v.velocity.z-u.velocity.z;
+    const ax = v.acceleration.x-u.acceleration.x, ay = v.acceleration.y-u.acceleration.y, az = v.acceleration.z-u.acceleration.z;
+    // Lower bound on squared separation over the entire step.
+    if (c + dt*(2*(x*vx+y*vy+z*vz) + Math.min(0,dt*(x*ax+y*ay+z*az))) > 0) return Infinity;
+    return contactTime(x,y,z,vx,vy,vz,ax,ay,az,r,dt);
+}
+
+// Use the same moving origin and scale for the entire drift, before camera projection.
+const visualShapes = [];
+function updateVisualShapes(view) {
+    for (let i=0; i<planets.length; i++) {
+        const body = planets[i], d = body.userData;
+        if (planetData[d.key]?.parent) {
+            visualShapes[i] = null;
+            continue;
+        }
+        const shape = visualShapes[i] ??= {
+            position:new THREE.Vector3(), velocity:new THREE.Vector3(), acceleration:new THREE.Vector3()
+        };
+        const scale = atlasOrbitScale(d, view.linear);
+        const star = scale === 1 ? null : getNearestStar(body);
+        shape.radius = atlasRadius(d, view);
+        projectAtlasVector(shape.position, body.position, star?.position, scale);
+        projectAtlasVector(shape.velocity, d.velocity, star?.userData.velocity, scale);
+        projectAtlasVector(shape.acceleration, d.acceleration, star?.userData.acceleration, scale);
+    }
+}
+
+function firstImpact(dt, view = atlasUI?.view) {
+    const visual = view?.visualCollisions;
+    if (visual) updateVisualShapes(view);
+    let hit;
+    for (let i=0; i<planets.length; i++) {
+        const a = planets[i], u = a.userData;
+        const ra = physicalRadiusKm(u);
+        for (let j=i+1; j<planets.length; j++) {
+            const b = planets[j], v = b.userData;
+            const r = (ra + physicalRadiusKm(v))*1000/METERS_PER_PIXEL;
+            let time = impactTime(dt, a.position, u, b.position, v, r);
+            if (visual && visualShapes[i] && visualShapes[j]) {
+                const s = visualShapes[i], t = visualShapes[j];
+                time = Math.min(time, impactTime(dt, s.position, s, t.position, t, s.radius+t.radius));
+            }
+            if (time === 0) return {a,b,time};
+            if (time <= dt && (!hit || time < hit.time)) hit = {a,b,time};
+        }
+    }
+    return hit;
+}
+
+function removeBody(body) {
+    clearTrails([body]);
+    planets.splice(planets.indexOf(body),1);
+    for (const other of planets) {
+        const d = other.userData;
+        if (d.parent === body.userData.key) delete d.parent;
+        delete d.predictionCenter;
+    }
+    currentStarCount = planets.filter(p => !p.userData.distance).length;
+    const extra = planets.find(p => p.userData.key === 'star3');
+    if (currentStarCount === 2 && extra) extra.userData.key = 'star2';
+    for (const p of planets) {
+        if (p.userData.distance) continue;
+        const suffix = {sun:' A',star2:' B',star3:' C'}[p.userData.key];
+        p.userData.name = starTypes[currentStarType].name + (currentStarCount > 1 ? suffix : '');
+    }
+}
+
+function refreshSystem() {
+    initPhysics(false);
+    recomputePlanetPeriods();
+    if (!atlasUI) return;
+    createAllPredefinedOrbits();
+    initVectorVisuals();
+    updateVectorVisuals();
+    refreshCatalog();
+    updateHUD(true);
+}
+
+function mergeBodies(a,b) {
+    // Preserve the primary star identifier and the more massive planet's identity.
+    if (b.userData.key === 'sun' || (a.userData.distance && (!b.userData.distance ||
+        getInertialMass(b.userData)>getInertialMass(a.userData)))) [a,b] = [b,a];
+    const u = a.userData, v = b.userData;
+    const ma = getInertialMass(u), mb = getInertialMass(v), fraction = mb/(ma+mb);
+    a.position.lerp(b.position, fraction);
+    for (const axis of ['x','y','z']) u.velocity[axis] += (v.velocity[axis]-u.velocity[axis])*fraction;
+    const radius = physicalRadiusKm(u);
+    u.mergedRadius = Math.cbrt(radius**3 + physicalRadiusKm(v)**3);
+    u.originalMass = u.mass = (ma+mb)/(u.distance ? window.MASS_SCALE : window.SUN_MASS_SCALE);
+    u.massScale = 1;
+    if (selectedPlanet === b) selectedPlanet = a;
+    removeBody(b);
+    if (atlasUI) announceCollision(u.name, v.name);
+}
+
 // Velocity Verlet reuses the previous acceleration and evaluates gravity once per substep.
 function updatePhysics(deltaTime, stepDays = null) {
     if (!planets || planets.length === 0) return;
     const days = stepDays ?? (deltaTime / 1000 * getSimulationDaysPerSecond());
     const dtTotal = days / TIME_UNIT_TO_DAYS;
     if (!Number.isFinite(dtTotal) || dtTotal <= 0) return;
-    const budget = stepDays === null ? MAX_SUBSTEPS : MAX_SUBSTEPS * 64;
-    const count = planets.length;
+    const budget = stepDays === null
+        ? Math.ceil(MAX_SUBSTEPS * Math.max(1, timeSpeed / 1000))
+        : MAX_SUBSTEPS * 64;
+    let count = planets.length;
+    let merged = false;
 
     if (accelScratch.length < count * 3) {
         accelScratch = new Float64Array(count * 3);
@@ -433,7 +567,9 @@ function updatePhysics(deltaTime, stepDays = null) {
     const angularStep = 0.02 / Math.max(1, Math.abs(window.DISTANCE_EXPONENT - 2));
     let integrated = 0;
     for (let step = 0; step < budget && integrated < dtTotal; step++) {
-        const dt = Math.min(dtTotal - integrated, MAX_SUBSTEP_DT, angularStep / Math.sqrt(maxPairFrequencySquared));
+        const limit = Math.min(dtTotal - integrated, MAX_SUBSTEP_DT, angularStep / Math.sqrt(maxPairFrequencySquared));
+        const impact = firstImpact(limit);
+        const dt = impact?.time ?? limit;
         integrated += dt;
         for (let i = 0; i < count; i++) {
             const planet = planets[i];
@@ -451,7 +587,6 @@ function updatePhysics(deltaTime, stepDays = null) {
         }
 
         recomputeAccelerations();
-        sampleTracks(currentTime + integrated * TIME_UNIT_TO_DAYS);
 
         for (let i = 0; i < count; i++) {
             const data = planets[i].userData;
@@ -459,6 +594,14 @@ function updatePhysics(deltaTime, stepDays = null) {
             data.velocity.y += 0.5 * (accelScratch[i * 3 + 1] + data.acceleration.y) * dt;
             data.velocity.z += 0.5 * (accelScratch[i * 3 + 2] + data.acceleration.z) * dt;
         }
+        if (impact) {
+            mergeBodies(impact.a, impact.b);
+            merged = true;
+            count = planets.length;
+            for (let i=0; i<count; i++) relativeMassCache[i] = getEffectiveMass(planets[i].userData)/planetData.sun.mass;
+            recomputeAccelerations();
+        }
+        if (!merged) sampleTracks(currentTime + integrated * TIME_UNIT_TO_DAYS);
     }
 
     let stateValid = true;
@@ -488,6 +631,11 @@ function updatePhysics(deltaTime, stepDays = null) {
 
     stepLimited = integrated < dtTotal * (1 - 1e-12);
     currentTime += stepLimited ? integrated * TIME_UNIT_TO_DAYS : days;
+    if (merged) {
+        const limited = stepLimited;
+        refreshSystem();
+        stepLimited = limited;
+    }
 
     planets.forEach(planet => {
         const data = planet.userData;
@@ -614,6 +762,7 @@ function calculateSystemMomentum() {
 }
 
 function resetSimulation() {
+    const key = selectedPlanet?.userData.key;
     clearTimeout(starDistanceUpdateTimer);
     starDistanceUpdateTimer = null;
     currentTime = 0;
@@ -624,7 +773,7 @@ function resetSimulation() {
     timeSpeed = timeSpeedBeforeRealTime = 1;
     realTimeMode = false;
     for (const input of document.querySelectorAll('#controlPanel input, #transport input')) {
-        if (['planetSize', 'labelSize', 'vectorScale'].includes(input.id) || input.type === 'file') continue;
+        if (['planetSize', 'labelSize', 'vectorScale','startDate','saveName','luminosity'].includes(input.id) || ['file','checkbox'].includes(input.type)) continue;
         input.value = input.defaultValue;
         input.disabled = false;
     }
@@ -640,34 +789,23 @@ function resetSimulation() {
     getCachedElement('showTrails').classList.remove('active');
     clearTrails();
 
-    for (const body of planets) {
-        const data = body.userData;
-        const initial = planetData[data.key];
-        if (!initial) continue;
-        Object.assign(data, initial, {
-            massScale: 1, gravityScale: 1, velocityScale: 1, sizeScale: 1,
-            originalMass: initial.mass,
-            initialAngle: (initial.trueAnomaly || 0) * Math.PI / 180,
-            velocity: null, acceleration: null
-        });
-        body.rotation.y = 0;
-        body.position.copy(orbitPosition(data, data.initialAngle));
-        if (data.parent) body.position.add(orbitCenter(body).position);
-        data.initialPosition.copy(body.position);
-        data.baseInitialPosition.copy(body.position);
-        for (const key of Object.keys(data)) {
-            if (key.startsWith('baseline')) delete data[key];
-        }
-    }
+    planets = [];
+    currentStarCount = 1;
+    createBodies();
+    selectedPlanet = planets.find(p => p.userData.key === key) || planets[0];
     if (currentStarType !== 'sun') setStarType('sun', false);
+    getCachedElement('startDate').value = startDate;
+    getCachedElement('luminosity').value = 1;
+    getCachedElement('collisionNotice').hidden = true;
+    getCachedElement('visualCollisions').checked = atlasUI.view.visualCollisions = false;
     setStarCount(1);
     atlasUI.mode(atlasUI.view.mode);
     updateDateTime();
     updateHUD(true);
 }
 
-function clearTrails() {
-    for (const { userData } of planets) {
+function clearTrails(bodies = planets) {
+    for (const { userData } of bodies) {
         delete userData.predictionCenter;
         for (const key of ['predefinedOrbit', 'dynamicOrbit']) {
             const line = userData[key];
@@ -683,12 +821,12 @@ function clearTrails() {
 function createPredefinedOrbit(planet) {
     const data = planet.userData;
 
-    if (data.distance === 0) return;
+    if (!data.distance || !orbitCenter(planet)) return;
     const points = [];
-    const segments = 360;
-    for (let i = 0; i <= segments; i++) {
-        points.push(orbitPosition(data, i / segments * TWO_PI));
+    for (let i = 0; i < TRAIL_SEGMENTS; i++) {
+        points.push(orbitPosition(data, i / TRAIL_SEGMENTS * TWO_PI));
     }
+    points.push(points[0]);
 
     const geometry = new THREE.BufferGeometry().setFromPoints(points);
     const material = new THREE.LineBasicMaterial({
@@ -699,6 +837,7 @@ function createPredefinedOrbit(planet) {
     });
 
     const orbitLine = new THREE.Line(geometry, material);
+    orbitLine.renderOrder = -1;
     orbitLine.visible = showOrbits;
 
     data.predefinedOrbit = orbitLine;
@@ -722,10 +861,26 @@ function createAllPredefinedOrbits() {
     });
 }
 
+// Equal steps in eccentric anomaly close an ellipse without numerical drift.
+function writePredictedEllipse(position, relative, elements) {
+    const {semiMajorAxis:a, semiMinorAxis:b, eccentricity:e, eVec, hVec} = elements;
+    const x = e > 1e-10 ? eVec.normalize() : relative.clone().normalize();
+    const y = hVec.cross(x).normalize();
+    const start = Math.atan2(relative.dot(y)/b, relative.dot(x)/a+e);
+    position.setXYZ(0, relative.x, relative.y, relative.z);
+    for (let i = 1; i < TRAIL_SEGMENTS; i++) {
+        const angle = start + TWO_PI*i/TRAIL_SEGMENTS;
+        const u = a*(Math.cos(angle)-e), v = b*Math.sin(angle);
+        position.setXYZ(i, x.x*u+y.x*v, x.y*u+y.y*v, x.z*u+y.z*v);
+    }
+    position.copyAt(TRAIL_SEGMENTS, position, 0);
+}
+
 function updateEnhancedTrail(planet, force = false) {
     const data = planet.userData;
     if (!showTrails || !data.distance) return;
     const primary = orbitCenter(planet);
+    if (!primary) return;
     if (!force && data.predictionCenter === primary && ++data.orbitUpdateCounter < 120) return;
     data.orbitUpdateCounter = 0;
     data.predictionCenter = primary;
@@ -734,156 +889,70 @@ function updateEnhancedTrail(planet, force = false) {
         if (data.dynamicOrbit) data.dynamicOrbit.visible = false;
         return;
     }
-    const { x:originX, y:originY, z:originZ } = primary.position;
-
-    let px = planet.position.x - originX;
-    let py = planet.position.y - originY;
-    let pz = planet.position.z - originZ;
-    let vx = data.velocity ? data.velocity.x : 0;
-    let vy = data.velocity ? data.velocity.y : 0;
-    let vz = data.velocity ? data.velocity.z : 0;
-    if (primary && primary.userData.velocity) {
-        vx -= primary.userData.velocity.x;
-        vy -= primary.userData.velocity.y;
-        vz -= primary.userData.velocity.z;
-    }
-
-    const r0 = Math.sqrt(px * px + py * py + pz * pz);
-    const v0 = Math.sqrt(vx * vx + vy * vy + vz * vz);
-    let dt = 0;
-    if (Math.abs(exponent - 2) < 1e-9 && mu > 0 && r0 > FORCE_CUTOFF && v0 > 0) {
-        const semiMajorAxis = 1 / (2 / r0 - (v0 * v0) / mu);
-        if (Number.isFinite(semiMajorAxis) && semiMajorAxis > 0 && semiMajorAxis < 20 * r0) {
-            const period = TWO_PI * Math.sqrt((semiMajorAxis * semiMajorAxis * semiMajorAxis) / mu);
-            dt = period / TRAIL_SEGMENTS;
-        }
-    }
-    if (!Number.isFinite(dt) || dt <= 0) {
-        dt = (TWO_PI * r0 / Math.max(v0, 1e-6)) / TRAIL_SEGMENTS;
-    }
-    if (!Number.isFinite(dt) || dt <= 0) return;
-
     let orbit = data.dynamicOrbit;
     if (!orbit) {
         const geometry = new THREE.BufferGeometry();
-        geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array((TRAIL_SEGMENTS + 1) * 3), 3));
-        geometry.setAttribute('lineDistance', new THREE.BufferAttribute(new Float32Array(TRAIL_SEGMENTS + 1), 1));
-        const material = new THREE.LineDashedMaterial({
-            color: data.color,
-            transparent: true,
-            opacity: 0.8,
-            linewidth: 2,
-            dashSize: 5,
-            gapSize: 3,
-            depthTest: true,
-            depthWrite: false,
-            polygonOffset: true,
-            polygonOffsetFactor: -1,
-            polygonOffsetUnits: -1
+        geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array((TRAIL_SEGMENTS+1)*3), 3));
+        const material = new THREE.LineBasicMaterial({
+            color: data.color, transparent: true, opacity: .8, depthWrite: false
         });
         orbit = new THREE.Line(geometry, material);
         orbit.frustumCulled = false;
-        orbit.renderOrder = -1;
-
         data.dynamicOrbit = orbit;
     }
 
-    const positionAttribute = orbit.geometry.getAttribute('position');
-    if (!positionAttribute || positionAttribute.count !== TRAIL_SEGMENTS + 1) {
-        orbit.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array((TRAIL_SEGMENTS + 1) * 3), 3));
+    const position = orbit.geometry.getAttribute('position');
+    const relative = new THREE.Vector3().subVectors(planet.position, primary.position);
+    const ellipse = calculateOrbitEllipse(planet);
+    let count;
+    if (ellipse && ellipse.semiMajorAxis < 20*relative.length()) {
+        writePredictedEllipse(position, relative, ellipse);
+        count = TRAIL_SEGMENTS+1;
+    } else {
+        const velocity = new THREE.Vector3().subVectors(data.velocity, primary.userData.velocity);
+        count = writeOpenPrediction(position, relative, velocity, mu, exponent);
     }
-    const positions = orbit.geometry.getAttribute('position').array;
-    const isNewtonian = Math.abs(exponent - 2) < 1e-9;
+    orbit.geometry.setDrawRange(0, count);
+    position.needsUpdate = true;
+    orbit.visible = count > 1;
+}
 
-    for (let i = 0; i <= TRAIL_SEGMENTS; i++) {
-        if (!(Math.abs(px) < 1e30 && Math.abs(py) < 1e30 && Math.abs(pz) < 1e30)) {
-            orbit.visible = false;
-            return;
-        }
-        positions[i * 3] = px;
-        positions[i * 3 + 1] = py;
-        positions[i * 3 + 2] = pz;
-
-        if (i === TRAIL_SEGMENTS) break;
-
-        const r2 = px * px + py * py + pz * pz;
-        if (r2 <= 1e-6 || mu <= 0) continue;
-        const r = Math.sqrt(r2);
-        let ax;
-        let ay;
-        let az;
-        if (isNewtonian) {
-            const factor = mu / (r2 * r);
-            ax = -px * factor;
-            ay = -py * factor;
-            az = -pz * factor;
-        } else {
-            const factor = mu / Math.pow(r, exponent + 1);
-            ax = -px * factor;
-            ay = -py * factor;
-            az = -pz * factor;
-        }
-        if (!Number.isFinite(ax) || !Number.isFinite(ay) || !Number.isFinite(az)) continue;
-
-        px += vx * dt + 0.5 * ax * dt * dt;
-        py += vy * dt + 0.5 * ay * dt * dt;
-        pz += vz * dt + 0.5 * az * dt * dt;
-
-        const r2New = px * px + py * py + pz * pz;
-        if (r2New <= 1e-6) continue;
-        const rNew = Math.sqrt(r2New);
-        let axNew;
-        let ayNew;
-        let azNew;
-        if (isNewtonian) {
-            const factor = mu / (r2New * rNew);
-            axNew = -px * factor;
-            ayNew = -py * factor;
-            azNew = -pz * factor;
-        } else {
-            const factor = mu / Math.pow(rNew, exponent + 1);
-            axNew = -px * factor;
-            ayNew = -py * factor;
-            azNew = -pz * factor;
-        }
-        if (!Number.isFinite(axNew) || !Number.isFinite(ayNew) || !Number.isFinite(azNew)) continue;
-
-        vx += 0.5 * (ax + axNew) * dt;
-        vy += 0.5 * (ay + ayNew) * dt;
-        vz += 0.5 * (az + azNew) * dt;
+// Escape paths and non-Keplerian predictions must not join back to their starting point.
+function writeOpenPrediction(position, p, v, mu, exponent) {
+    const maxStep = TWO_PI*p.length() / (Math.max(v.length(), 1e-6)*TRAIL_SEGMENTS);
+    let count = 0;
+    while (count <= TRAIL_SEGMENTS) {
+        const r = p.length();
+        if (!(r > FORCE_CUTOFF && r < 1e30)) break;
+        position.setXYZ(count++, p.x, p.y, p.z);
+        const factor = mu / Math.pow(r, exponent+1);
+        const dt = Math.min(maxStep, .04/Math.sqrt(factor));
+        if (!(dt > 0) || !Number.isFinite(dt)) break;
+        v.addScaledVector(p, -.5*dt*factor);
+        p.addScaledVector(v, dt);
+        const next = p.length();
+        if (!(next > FORCE_CUTOFF)) break;
+        v.addScaledVector(p, -.5*dt*mu / Math.pow(next, exponent+1));
     }
-
-    orbit.geometry.getAttribute('position').needsUpdate = true;
-
-    const distances = orbit.geometry.getAttribute('lineDistance');
-    distances.array[0] = 0;
-    for (let i = 1; i <= TRAIL_SEGMENTS; i++) {
-        const k = i * 3;
-        const dx = positions[k] - positions[k - 3];
-        const dy = positions[k + 1] - positions[k - 2];
-        const dz = positions[k + 2] - positions[k - 1];
-        distances.array[i] = distances.array[i - 1] + Math.sqrt(dx * dx + dy * dy + dz * dz);
-    }
-    distances.needsUpdate = true;
-    orbit.visible = showTrails;
+    return count;
 }
 
 const NSK_DATE_FORMATTER = new Intl.DateTimeFormat('ru-RU', {
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
-    timeZone: 'Asia/Novosibirsk'
+    timeZone: 'UTC'
 });
 const NSK_TIME_FORMATTER = new Intl.DateTimeFormat('ru-RU', {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    timeZone: 'Asia/Novosibirsk',
+    timeZone: 'UTC',
     hourCycle: 'h23'
 });
 
 function updateDateTime() {
-    const simulationDate = getSimulationDate();
+    const simulationDate = new Date(getSimulationDate().getTime()+7*3600000);
     const dateEl = getCachedElement('currentDate');
     const timeEl = getCachedElement('currentTime');
     if (dateEl) dateEl.textContent = NSK_DATE_FORMATTER.format(simulationDate);
@@ -893,7 +962,7 @@ function updateDateTime() {
 function getSimulationDate() {
     const totalDays = Number.isFinite(currentTime) ? currentTime : 0;
     // Clamp timestamps to the range accepted by Date and Intl.
-    const timestamp = Math.min(Math.max(SIMULATION_START_MS + totalDays * 86400000, -8.64e15), 8.64e15);
+    const timestamp = Math.min(Math.max(startTimeMs + totalDays * 86400000, -8.64e15), 8.64e15);
     return new Date(timestamp);
 }
 
@@ -1063,10 +1132,10 @@ function updateHUD(force = false) {
     if (selectedPlanet) {
         const star = orbitCenter(selectedPlanet);
         const lunar = !!selectedPlanet.userData.parent;
-        setHudHtml(getCachedElement('distanceTitle'), tr(lunar ? 'До Земли' : 'До звезды'));
+        setHudHtml(getCachedElement('distanceTitle'), tr(lunar ? (selectedPlanet.userData.parent === 'earth' ? 'До Земли' : 'До Юпитера') : currentStarCount ? 'До звезды' : 'До центра масс'));
         setHudHtml(getCachedElement('periodTitle'), tr(lunar ? 'Период обращения (дни)' : 'Длительность года (дни)'));
         const distancePixels = selectedPlanet.userData.distance && star
-            ? star.position.distanceTo(selectedPlanet.position) : 0;
+            ? star.position.distanceTo(selectedPlanet.position) : selectedPlanet.position.distanceTo(centerOfMass);
 
         const distanceValueEl = getCachedElement('distanceValue');
         if (distanceValueEl) {
@@ -1102,6 +1171,7 @@ function updateHUD(force = false) {
     }
 
     updateOrbitInfoUI(force);
+    if (force && atlasUI) updateFacts();
 }
 
 let lastOrbitInfoRenderTime = 0;
@@ -1230,7 +1300,7 @@ function updateOrbitInfoUI(force = false) {
         } else {
             const reason = selectedPlanet?.userData.distance === 0 ? '—'
                 : window.DISTANCE_EXPONENT !== 2 ? tr('Кеплеровская оценка недоступна при n ≠ 2')
-                : selectedPlanet.userData.parent ? tr('Нет замкнутой орбиты вокруг Земли')
+                : selectedPlanet.userData.parent ? tr('Нет замкнутой орбиты вокруг планеты')
                 : tr('Нет замкнутого эллипса у ближайшей звезды');
             setHudHtml(speedEl, reason);
         }

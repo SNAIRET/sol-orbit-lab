@@ -1,12 +1,31 @@
-# SOL 1.1 — Solar System Simulator
+<p align="center">
+  <img src="assets/sol.svg" width="88" height="88" alt="SOL logo">
+</p>
 
-SOL is an interactive 3D model of the Solar System built with Three.js. Follow the Moon around Earth, change the Sun’s mass, or see how an orbit changes when you alter the law of gravity. The Lab lets you plot the results and export the measurements.
+<h1 align="center">SOL — Orbit Lab</h1>
+
+<p align="center">An interactive 3D Solar System simulator and virtual physics lab built with Three.js.</p>
+
+<p align="center">
+  <img src="docs/sol-orbit-lab.gif" alt="SOL Orbit Lab showing planetary motion and close-up views of Saturn and Earth">
+</p>
+
+Follow the Moon around Earth, change the Sun’s mass, or see how an orbit changes when you alter the law of gravity. Use the Lab to compare experiments, plot the results, and export measurements.
 
 ## Run locally
 
-Download or clone the repository, then open [index.html](index.html) in a browser with WebGL enabled. Keep the project folders together. SOL includes its textures, fonts, and JavaScript libraries and runs offline without a build step or local server.
+Download and extract the repository ZIP, or clone it with Git.
 
-Use the language button in the upper right to switch between English and Russian. The simulation starts at midnight on January 1, 2025, in Novosibirsk (NSK, UTC+7).
+```sh
+git clone https://github.com/SNAIRET/sol-orbit-lab.git
+cd sol-orbit-lab
+```
+
+Open [index.html](index.html) in a browser with WebGL enabled. Keep the project folders together. SOL includes its textures, fonts, and JavaScript libraries and runs offline without a build step or local server.
+
+SOL uses your browser’s language on first launch and remembers manual changes. Use the button in the upper right to switch between English and Russian.
+
+The default start is January 1, 2025, at midnight in Novosibirsk (NSK, fixed UTC+7). Open **Time**, choose a date between January 2, 1800 and December 31, 2050, and select **Restart**. This resets the experiment, recalculates initial positions and velocities, and pauses the clock.
 
 ## Try Kepler’s second law
 
@@ -30,27 +49,43 @@ Use the language button in the upper right to switch between English and Russian
 | Hide or restore the interface | **H** |
 | Start or stop a camera orbit | **C** |
 | Save the scene as a PNG without controls | **P** |
+| Open keyboard shortcuts | **?** or **About the project → Keyboard shortcuts** |
 | Leave the cinematic view or close a panel | **Esc** |
 
-Open **⋮** to change **Physics**, **View**, or **Time** settings. Under **View**, enable **Uniform distance scale** to compare orbital distances. The overview normally compresses distances and enlarges the Moon’s orbit. Body sizes are illustrative.
+Open **⋮** to change **Physics**, **View**, or **Time** settings. Under **View**, enable **Uniform distance scale** to compare orbital distances. The overview compresses distances and enlarges satellite orbits. Body sizes are illustrative.
+
+- Hover over Earth or Jupiter in the object list to reveal its moons. On a touchscreen, tap the planet and then the moon. Keyboard users can tab into the list and press Enter to select a moon.
+- Select a body and open the chart icon beside its name. Use **Compare with** to see two bodies’ mean radii, masses, densities, and surface gravities side by side. Surface gravity uses the Newtonian formula at the physical radius.
+- Under **View**, turn on **Lagrange points**, select two bodies, and click **Frame pair**. The five markers use the circular restricted three-body approximation at the current separation. This layer requires inverse-square gravity.
+- Enable **Habitable zone** under **View** for a single star. Change the luminosity in solar units to see the boundaries move.
 
 ## Experiments and measurements
 
-The **Lab** includes 12 presets, from circular and escape speeds to binary and triple star systems. Each preset starts paused and clears the previous measurements.
+The **Lab** includes 16 presets, from circular and escape speeds to binary and triple star systems. Each preset starts paused and clears the previous measurements.
 
-- **Energy** plots kinetic, potential, or total energy, or the change in total energy since the first sample.
+Try **Moons of Jupiter** to follow Io, Europa, Ganymede, and Callisto. **Solar eclipse** and **Lunar eclipse** start with the bodies aligned. Press **Space** to follow the shadow. In **Moon impacts Earth**, one day-long step takes you through a merger. **Disappearance of the Sun** removes the star while retaining the other bodies’ velocities and mutual gravity.
+
+- **Energy** plots kinetic, potential, or total energy, or the change in total energy since the first sample. Select **K + U** to show both components.
 - **Momentum** plots the magnitude of the system’s momentum or one of its three components.
-- **Motion** plots speed or distance over time. The reference is Earth for the Moon, the primary star for planets, and the system’s center of mass for stars.
+- **Motion** plots speed or distance over time. Select **v(r)** to plot speed against distance. The reference is the parent planet for satellites, the primary star for planets, and the system’s center of mass for stars or a starless system.
 
-Use **Download CSV** to export up to 720 of the most recent samples. Export before starting another experiment. **Save experiment** replaces the current browser save. Use **Export JSON** and **Import JSON** to keep multiple snapshots or move them between devices. Restoring a snapshot pauses the model and begins a new measurement series.
+After collecting at least two samples, choose **Pin series**, then run a second experiment. Dashed lines show the pinned run. Time plots align the first retained sample of each run at zero. Motion comparisons require the same body and reference. The pinned series lasts until you clear it, replace it, or reload the page.
+
+Use **Download CSV** to export up to 720 of the most recent samples. Export before starting another experiment. Choose one of six local slots, enter a name, and select **Save experiment** to replace that slot. Use **Export JSON** and **Import JSON** to keep multiple snapshots or move them between devices. Restoring a snapshot pauses the model and begins a new measurement series.
 
 ## How the model works
 
-SOL calculates gravity between every pair of bodies and integrates their motion with the velocity Verlet method. It takes smaller steps during close encounters, so the simulation may run below the requested speed. Bodies can pass through each other. The model does not simulate impacts or mergers.
+SOL calculates gravity between every pair of bodies and integrates their motion with the velocity Verlet method. It takes smaller steps during close encounters, so the simulation may run below the requested speed. By default, collisions use physical radii independently of the display scale. Contact produces a perfectly inelastic merger that conserves mass and linear momentum. Volumes add, kinetic energy can decrease, and SOL begins a new measurement series. There is no fragmentation or spin transfer.
+
+Enable **Physics → Collisions on visual contact** to also merge planets and stars when their 3D spheres touch. The test uses the current distance scale and body sizes. Overlap in the camera view alone does not trigger a merger. Any pair involving a moon still uses physical radii. The switch takes effect on the next simulation step. Resetting the simulation or starting a preset restores physical collisions only.
 
 The recorded trajectory shows the path a body has already taken. **Prediction** estimates a two-body orbit from the current position and velocity. Gravity from other bodies can make the actual path diverge from that estimate.
 
-The Moon starts with [mean lunar orbital elements](https://science.nasa.gov/wp-content/uploads/2023/09/Earths-Moon.pdf) and an illustrative phase. The [habitable zone](https://assets.science.nasa.gov/content/dam/science/astro/programs/exep/exopag/announcements-2023/files/NASA_ExEP_Target_List_HWO_Documentation_2023.pdf) spans 0.95–1.67 astronomical units for a single Sun of fixed luminosity.
+Initial planetary positions use [JPL’s approximate planetary elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html). The Earth–Moon barycenter approximates Earth’s position. The Moon and the Galilean satellites use simplified [mean orbits](https://ssd.jpl.nasa.gov/sats/elem/). The Galilean moons have illustrative phases and procedurally generated surfaces. Mean radii are based on JPL data for [planets](https://ssd.jpl.nasa.gov/planets/phys_par.html) and [satellites](https://ssd.jpl.nasa.gov/sats/phys_par/).
+
+SOL checks the Sun, Earth and Moon for shadow cone intersections at each rendered frame. Eclipse times and the visible shadow are approximate. Fast playback can skip short events. Use the dedicated presets to study them.
+
+The [habitable zone](https://assets.science.nasa.gov/content/dam/science/astro/programs/exep/exopag/announcements-2023/files/NASA_ExEP_Target_List_HWO_Documentation_2023.pdf) spans 0.95–1.67 astronomical units at one solar luminosity. Both limits scale with the square root of luminosity. The red dwarf preset assumes 0.003 solar luminosities.
 
 ## Tests
 

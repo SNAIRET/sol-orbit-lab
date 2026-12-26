@@ -44,6 +44,8 @@ function launchEarth(earth, factor) {
 }
 
 function runScenario() {
+    clearTimeout(noticeTimer);
+    getCachedElement('labNotice').hidden = true;
     const key = getCachedElement('scenario').value;
     startPaused();
     resetSimulation();
@@ -61,10 +63,14 @@ function runScenario() {
         case 'escape':
             applyPlanetParameters(earth, 1, 2, 1);
             break;
+        case 'solar':
+        case 'lunar':
+        case 'impact':
+            setupAlignment(key, earth);
+            break;
         case 'noSun':
-            planets[0].userData.gravityScale = 0;
-            initPhysics();
-            recomputePlanetPeriods();
+            removeBody(planets[0]);
+            refreshSystem();
             break;
         case 'circular':
         case 'parabolic':
@@ -86,7 +92,7 @@ function runScenario() {
             selectPlanet(planets[0]);
             break;
     }
-    const reference = ['axis','mass','escape','moon'].includes(key);
+    const reference = ['axis','mass','escape','moon','jovian'].includes(key);
     const prediction = ['escape','parabolic','circular','kepler','precession'].includes(key);
     if (showOrbits !== reference) getCachedElement('showOrbits').click();
     if (!showLabels) getCachedElement('showLabels').click();
@@ -95,7 +101,7 @@ function runScenario() {
         const input = getCachedElement(id);
         if (input.checked !== enabled) input.click();
     }
-    setInputValue('timeSpeed', key === 'moon' ? 200 : 1000);
+    setInputValue('timeSpeed', ['solar','lunar','impact'].includes(key) ? 1 : key === 'jovian' ? 40 : key === 'moon' ? 200 : 1000);
     atlasUI.startExperiment(key);
     updateHUD(true);
 }

@@ -36,7 +36,7 @@ function updateDistanceUnitNote() {
     }
 }
 
-const SIMULATION_START_MS = Date.parse('2025-01-01T00:00:00+07:00');
+
 
 function setSimulationPaused(paused) {
     invalidateScene();
@@ -83,7 +83,7 @@ function initThemeFromStorage() {
     applyTheme(savedTheme || 'theme-dark');
 }
 
-async function init(nextStage, onTextureProgress) {
+async function initModel(nextStage) {
     document.addEventListener('input', invalidateScene);
     document.addEventListener('click', invalidateScene, true);
     createBodies();
@@ -98,13 +98,20 @@ async function init(nextStage, onTextureProgress) {
     await nextStage('Расставляем планеты по местам');
     createAllPredefinedOrbits();
     setupAdvancedUI();
+}
 
-    await nextStage('Добавляем щепотку звездной пыли', 70, 850);
-    atlasUI = setupAtlas(onTextureProgress);
+async function init(nextStage) {
+    const [graphics] = await Promise.all([prepareAtlasGraphics(), initModel(nextStage)]);
+    atlasUI = setupAtlas(graphics);
+    setupStudy();
     setupLab();
     updateDateTime();
     updateHUD();
-    await Promise.all([atlasUI.ready, document.fonts.ready]);
+    await Promise.all([
+        nextStage('Добавляем щепотку звездной пыли'),
+        atlasUI.compile(),
+        document.fonts.ready
+    ]);
 }
 
 function createBodies() {
@@ -120,6 +127,7 @@ function createBodies() {
         planet.userData = {
             ...data,
             key: planetKey,
+            massScale:1, gravityScale:1, velocityScale:1, sizeScale:1,
             initialAngle: initialAngle,
             initialPosition: initialPos.clone(),
             baseInitialPosition: initialPos.clone(),
@@ -134,7 +142,7 @@ function createBodies() {
 
 function orbitCenter(planet) {
     const parent = planet?.userData.parent;
-    return parent ? planets.find(p => p.userData.key === parent) : getNearestStar(planet);
+    return (parent && planets.find(p => p.userData.key === parent)) || getNearestStar(planet);
 }
 
 function getNearestStar(planet) {
@@ -200,6 +208,7 @@ function refreshCatalog() {
         if (!document.getElementById('planetEditorPanel').classList.contains('hidden')) updatePlanetEditorUI(selectedPlanet);
     }
     atlasUI.catalog();
+    refreshStudyControls();
 }
 
 function selectPlanet(planet) {
@@ -314,7 +323,7 @@ function setupAdvancedUI() {
     };
 
     function changeSpeed(value) {
-        timeSpeed = Math.max(1, Math.min(1000, Math.round(Number(value) || 1)));
+        timeSpeed = Math.max(1, Math.min(Number(timeSpeedSlider.max), Math.round(Number(value) || 1)));
         speedDisplay.textContent = timeSpeed + 'x';
         realTimeMode = false;
         getCachedElement('realTimeBtn').classList.remove('active');
@@ -389,7 +398,7 @@ function setupAdvancedUI() {
     };
 
     const updateKeplerPeriod = () => {
-        if (selectedPlanet?.userData.parent) {
+        if (!currentStarCount || selectedPlanet?.userData.parent) {
             setLocalizedText(keplerStatus, () => tr('Для расчёта орбиты вокруг звезды выберите планету.'));
             return null;
         }
@@ -557,6 +566,7 @@ function setupAdvancedUI() {
 
     setupAdvancedUIExtraBindings();
     setupGraphControls();
+    setupSeriesComparison();
 
 }
 
@@ -570,6 +580,7 @@ function showGraph(id) {
         button.setAttribute('aria-expanded', active);
     }
     activeGraph = id;
+    getCachedElement('plotLegend').hidden = !id;
     refreshGraph();
     if (id) getCachedElement('graphs').scrollIntoView({block: 'start'});
 }
@@ -602,7 +613,7 @@ function refreshGraph() {
         const errorField = energyHistory[0].relativeError === null ? 'delta' : 'relativeError';
         const metric = field === 'error' ? errorField : field;
         const symbol = {total:'E', kinetic:'K', potential:'U', delta:'ΔE'};
-        const label = metric === 'relativeError' ? 'ΔE / |E₀|' : symbol[metric] + ', ' + tr('Дж');
+        const label = metric === 'both' ? 'K, U · '+tr('Дж') : metric === 'relativeError' ? 'ΔE / |E₀|' : symbol[metric] + ', ' + tr('Дж');
         drawMeasurements(ctx, metric, label, '--energy-line');
     } else {
         updateMomentumPanelStats(energyHistory.at(-1));
@@ -885,8 +896,10 @@ function setupAdvancedUIExtraBindings() {
 }
 
 function setStarType(type, rebuild = true) {
-    if (type === currentStarType) return;
+    if (type === currentStarType || !currentStarCount) return;
+    for (const body of planets) if (!body.userData.distance) delete body.userData.mergedRadius;
     currentStarType = type;
+    getCachedElement('luminosity').value = type === 'sun' ? 1 : .003;
 
     document.getElementById('starTypeSun')?.classList.remove('active');
     document.getElementById('starTypeRedDwarf')?.classList.remove('active');
@@ -945,6 +958,13 @@ function setStarType(type, rebuild = true) {
 }
 
 function setStarCount(count) {
+    if (!currentStarCount) {
+        const star = new THREE.Object3D();
+        const d = planetData.sun;
+        star.userData = {...d,key:'sun',originalMass:d.mass, originalRadius:d.radius, initialAngle:0,
+            orbitFrame:getOrbitFrame(d), initialPosition:star.position.clone(), baseInitialPosition:star.position.clone()};
+        planets.unshift(star);
+    }
     currentStarCount = count;
 
     document.getElementById('starCount1')?.classList.remove('active');
@@ -1137,6 +1157,7 @@ function applyPlanetParameters(planet, massScale, velocityScale, sizeScale, grav
         scalePlanetVelocity(planet, velocityScale / oldVelocityScale);
     }
 
+    updateFacts();
     if (physicsChanged) {
         showTrails = true;
         document.getElementById('showTrails').classList.add('active');
@@ -1272,7 +1293,7 @@ function applyPhysicsParameters(newG, newMassScale, newSunMassScale = 1.0, newDi
     clearTrails();
 
     planets.forEach(planet => {
-        if (planet.userData.distance > 0) {
+        if (planet.userData.distance > 0 && orbitCenter(planet)) {
             planet.userData.velocity = null;
             planet.userData.acceleration = null;
         }
@@ -1411,35 +1432,22 @@ async function loadSimulation(screen) {
     };
 
     let captionSince = performance.now();
-    async function nextStage(text, goal, duration) {
+    async function nextStage(text) {
         while (!skipAnimation && performance.now() - captionSince < minCaptionMs) {
             await nextFrame();
         }
-        if (goal) indicator.fillTo(goal, skipAnimation ? 0 : duration, 'ease-out');
         title.textContent = tr(text);
         captionSince = performance.now();
         await nextFrame();
-        if (!skipAnimation && goal) await nextFrame();
+        if (!skipAnimation) await nextFrame();
     }
 
-    indicator.fillTo(60, skipAnimation ? 0 : minCaptionMs * 4);
+    // Keep a single compositor animation running through scene and texture setup.
+    indicator.fillTo(98, skipAnimation ? 0 : 3500, 'cubic-bezier(.32,.48,.53,1)');
     await nextFrame();
     if (!skipAnimation) await nextFrame();
-
-    let textureGoal = 70;
-    let textureFrame;
-    await init(nextStage, fraction => {
-        textureGoal = 70 + Math.round(10 * fraction);
-        if (textureFrame || skipAnimation) return;
-        textureFrame = requestAnimationFrame(() => {
-            textureFrame = null;
-            const duration = Math.max(350, (textureGoal - indicator.current()) * 50);
-            if (!skipAnimation) indicator.fillTo(textureGoal, duration);
-        });
-    });
-
-    // Reserve 100% for the first rendered frame.
-    await nextStage('И немного тёмной материи', 99, 1200);
+    await init(nextStage);
+    await nextStage('И немного тёмной материи');
     atlasUI.render();
     await nextFrame();
     const remaining = Math.max(minCaptionMs - (performance.now() - captionSince),
@@ -1447,6 +1455,7 @@ async function loadSimulation(screen) {
     const lastFill = indicator.fillTo(100, skipAnimation ? 0 : remaining);
     if (!skipAnimation) await lastFill.finished;
     progress.setAttribute('aria-valuenow', '100');
+    screen.classList.add('ready');
     await nextStage('Готово');
     if (!skipAnimation) {
         fade = screen.animate([{opacity: 1}, {opacity: 0}], {

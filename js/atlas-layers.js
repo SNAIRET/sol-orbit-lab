@@ -33,8 +33,11 @@ function createStudyLayers(overlays, behindBodies) {
     const formats = new Map(['ru','en'].map(lang => [lang, new Intl.NumberFormat(lang, {maximumSignificantDigits:4})]));
     let lastSectorUpdate = -Infinity, lastSource, lastTrack, lastLanguage, lastTime;
     function updateLayers(view, target, factor, origin) {
-        zone.visible = view.habitable && view.linear && currentStarType === 'sun' && currentStarCount === 1;
-        if (zone.visible) zone.position.copy(planets[0].position);
+        zone.visible = view.habitable && view.linear && currentStarCount === 1;
+        if (zone.visible) {
+            zone.position.copy(planets[0].position);
+            zone.scale.setScalar(Math.sqrt(view.luminosity || 1));
+        }
         const hide = !view.areas || !overlays.visible;
         if (readout.hidden !== hide) readout.hidden = hide;
         if (hide) {

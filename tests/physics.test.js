@@ -12,7 +12,7 @@ function model(keys = ['sun', 'earth']) {
     });
     context.window = context;
     const run = code => vm.runInContext(code, context);
-    for (const file of ['language', 'physics-utils', 'simulation-params', 'simulation', 'measurements', 'main']) {
+    for (const file of ['language', 'physics-utils', 'simulation-params', 'simulation', 'measurements', 'study', 'atlas-scene', 'main']) {
         run(fs.readFileSync(path.join(__dirname, '../js', file + '.js'), 'utf8'));
     }
     run(`
@@ -34,7 +34,7 @@ function near(actual, expected, tolerance) {
 test('Earth starts at its January position, solar day is about 24 h', () => {
     const run = model();
     near(run('earth.position.length()/AU'), 0.9833, 0.0001);
-    near(run('earth.position.x/AU'), -0.1787, 0.002);
+    near(run('earth.position.x/AU'), -0.17367, 0.0001);
     near(run('earth.userData.currentPeriodDays'), 365.25, 0.01);
     near(run('getSolarDayLengthDays(earth)*24'), 24, 0.0001);
     assert.equal(run('computeSolarDayLength(10,10)'), Infinity);
@@ -66,6 +66,38 @@ test('escape trajectory and non-Newtonian forces have no Kepler year', () => {
     assert.equal(run('getSolarDayLengthDays(earth)'), null);
     run('scalePlanetVelocity(earth,0.5); DISTANCE_EXPONENT=1; recomputePlanetPeriods()');
     assert.equal(run('earth.userData.currentPeriodDays'), null);
+});
+
+test('predicted ellipses are continuous and close exactly, escape paths stay open', () => {
+    const run = model();
+    run(`
+        showTrails = true;
+        scalePlanetVelocity(earth,.55);
+        updateEnhancedTrail(earth,true);
+        const line = earth.userData.dynamicOrbit;
+        const path = line.geometry.getAttribute('position');
+        function endpointGap() {
+            const last = line.geometry.drawRange.count - 1;
+            return new THREE.Vector3().fromBufferAttribute(path,0)
+                .distanceTo(new THREE.Vector3().fromBufferAttribute(path,last));
+        }
+    `);
+    assert.equal(run('line.material.type'), 'LineBasicMaterial');
+    assert.equal(run('endpointGap()'), 0);
+    assert.ok(run(`(() => {
+        const {semiMajorAxis:a, eVec} = calculateOrbitEllipse(earth);
+        const focus = eVec.multiplyScalar(-2*a);
+        const p = new THREE.Vector3();
+        for (let i=0; i<path.count; i++) {
+            p.fromBufferAttribute(path,i);
+            if (Math.abs(p.length()+p.distanceTo(focus)-2*a)>1e-4) return false;
+        }
+        return true;
+    })()`));
+    run('scalePlanetVelocity(earth,4); updateEnhancedTrail(earth,true)');
+    assert.ok(run('endpointGap() > AU && path.array.every(Number.isFinite)'));
+    run('DISTANCE_EXPONENT=1.8; updateEnhancedTrail(earth,true)');
+    assert.ok(run('endpointGap() > 0 && path.array.every(Number.isFinite)'));
 });
 
 test('modified attraction preserves action and reaction and matches potential', () => {
@@ -125,6 +157,13 @@ test('equal stars orbit the barycentre with full mutual gravity', () => {
     near(speed, 0.05, 1e-14);
     near(acceleration, 1 / 200 ** 2, 1e-14);
     near(momentum, 0, 1e-10);
+});
+
+test('10000x advances the full system through a 50 ms frame without dropping time', () => {
+    const run = model(null);
+    run('timeSpeed = 10000; updatePhysics(50)');
+    assert.equal(run('stepLimited'), false);
+    near(run('currentTime'), run('500 * TIME_UNIT_TO_DAYS'), 1e-12);
 });
 
 test('step budget limits both the orbit and the clock', () => {
@@ -238,4 +277,158 @@ test('bounded tracks use the Earth frame, follow a velocity change and reset wit
     assert.ok(run('tracks.get(moon).center === earth'));
     run('initPhysics()');
     assert.equal(run('tracks.get(moon).count'), 1);
+});
+
+test('NSK epoch changes the orbits and rejects invalid calendar dates', () => {
+    const run = model(null);
+    assert.equal(run('getSimulationDate().toISOString()'), '2024-12-31T17:00:00.000Z');
+    assert.equal(run("setEpoch('2025-02-29')"), false);
+    assert.equal(run("setEpoch('2025-07-01')"), true);
+    run("planets=[]; createBodies(); initPhysics()");
+    const radius = run("findBody('earth').position.length()/AU");
+    near(radius,1.0167,.001);
+    assert.ok(run("findBody('earth').position.dot(earth.position)<0"));
+    assert.equal(run("setEpoch('2024-02-29')"),true);
+    assert.equal(run("setEpoch('2200-01-01')"),false);
+});
+
+test('all Galilean moons stay bound to Jupiter', () => {
+    const run = model(null);
+    run('updatePhysics(0, 17)');
+    assert.equal(run('currentTime'),17);
+    for (const key of ['io','europa','ganymede','callisto']) {
+        assert.equal(run("orbitCenter(findBody('"+key+"')).userData.key"), 'jupiter');
+        const [actual, expected] = run("(()=>{const b=findBody('"+key+"');return [calculateOrbitEllipse(b).periodDays,b.userData.period]})()");
+        near(actual/expected,1,.02);
+    }
+});
+
+test('swept impact conserves scaled mass, linear momentum and material volume', () => {
+    const run = model();
+    run(`
+        G=0; MASS_SCALE=3; SUN_MASS_SCALE=.7;
+        earth.position.set(8,0,0);
+        star.userData.velocity.set(1,.05,-.2);
+        earth.userData.velocity.set(-20,.05,-.2);
+        initPhysics(false);
+        const before=calculateSystemMomentum();
+        const mass=getInertialMass(earth.userData)+getInertialMass(star.userData);
+        const volume=physicalRadiusKm(earth.userData)**3+physicalRadiusKm(star.userData)**3;
+        selectedPlanet=earth;
+        updatePhysics(0,TIME_UNIT_TO_DAYS);
+        const after=calculateSystemMomentum();
+    `);
+    assert.equal(run('planets.length'),1);
+    assert.ok(run('selectedPlanet===star'));
+    near(run('getInertialMass(star.userData)/mass'),1,1e-14);
+    near(run('physicalRadiusKm(star.userData)**3/volume'),1,1e-14);
+    for (const axis of ['px','py','pz']) near(run('after.'+axis+'/before.'+axis),1,1e-13);
+});
+
+test('impact time follows the accelerated Verlet drift even for grazing paths', () => {
+    const run = model();
+    run(`
+        const r = (meanRadiiKm.sun + meanRadiiKm.earth)*1000/METERS_PER_PIXEL;
+        star.position.set(0,0,0);
+        star.userData.velocity.set(0,0,0);
+        star.userData.acceleration.set(0,0,0);
+        earth.position.set(3,0,0);
+        earth.userData.velocity.set(0,0,0);
+        earth.userData.acceleration.set(-4,0,0);
+    `);
+    near(run('firstImpact(1).time'), run('Math.sqrt((3-r)/2)'), 1e-9);
+    run(`
+        earth.position.set(-2,r+.3,0);
+        earth.userData.velocity.set(4,-1.6,0);
+        earth.userData.acceleration.set(0,3.2,0);
+        const t = firstImpact(1).time;
+    `);
+    near(run('Math.hypot(4*t-2, r+.3-1.6*t*(1-t))'), run('r'), 1e-9);
+    run(`
+        earth.position.set(-2,r-.1,0);
+        earth.userData.velocity.set(4,1.6,0);
+        earth.userData.acceleration.set(0,-3.2,0);
+    `);
+    assert.equal(run('firstImpact(1)'), undefined);
+});
+
+test('a grazing near miss is not a collision, even with exaggerated display sizes', () => {
+    const run = model();
+    run(`
+        G=0; planetSizeScale=10;
+        star.userData.velocity.set(0,0,0);
+        earth.userData.velocity.set(-10,0,0);
+        earth.position.set(5,1.5,0);
+        initPhysics(false);
+        updatePhysics(0,TIME_UNIT_TO_DAYS);
+    `);
+    assert.equal(run('planets.length'),2);
+    near(run('earth.position.x'),-5,1e-12);
+});
+
+test('visual contact sweeps the displayed orbit relative to a moving star', () => {
+    const run = model();
+    run(`
+        G=0;
+        star.position.set(120,40,0);
+        earth.position.set(270,60,0);
+        star.userData.velocity.set(15,4,0);
+        earth.userData.velocity.set(-285,4,0);
+        initPhysics(false);
+        const view = {visualCollisions:true, linear:false, zoom:1};
+    `);
+    assert.equal(run('firstImpact(1)'), undefined);
+    const radius = (55+24)*run('planetData.earth.distance')/296;
+    near(run('firstImpact(1,view).time'), (150-Math.sqrt(radius**2-20**2))/300, 1e-10);
+    assert.equal(run('firstImpact(1,{...view,visualCollisions:false})'), undefined);
+});
+
+test('visual collisions use 3D separation and the global and individual size controls', () => {
+    const run = model(['sun','venus','earth']);
+    run(`
+        const venus = planets[1], view = {visualCollisions:true,linear:true,zoom:1};
+        star.position.set(0,0,0);
+        earth.position.set(300,0,0);
+        venus.position.set(300,0,65);
+    `);
+    assert.equal(run('firstImpact(0,view)'), undefined);
+    assert.equal(run('planetSizeScale=2; firstImpact(0,view)'), undefined);
+    assert.ok(run('venus.userData.sizeScale=2; firstImpact(0,view).time === 0'));
+    assert.equal(run('firstImpact(0)'), undefined);
+});
+
+test('satellites use only physical radii even inside a large display sphere', () => {
+    const run = model(['sun','earth','moon']);
+    run(`
+        const moon=planets[2], view={visualCollisions:true,linear:true,zoom:1};
+        planetSizeScale=3;
+    `);
+    assert.equal(run('firstImpact(0,view)'), undefined);
+    assert.ok(run('moon.position.copy(earth.position); firstImpact(0,view).b === moon'));
+});
+
+test('Lagrange points satisfy the circular restricted three-body equations', () => {
+    const run = model();
+    run(`
+        star.position.set(0,0,0); earth.position.set(1,0,0);
+        const points=lagrangePoints(star,earth);
+        const mu=earth.userData.mass/(earth.userData.mass+star.userData.mass);
+    `);
+    assert.equal(run('points.length'),5);
+    assert.ok(run('points[0].x<1 && points[1].x>1 && points[2].x<0'));
+    for (const residual of run('points.slice(0,3).map(({x})=>x-mu-(1-mu)*x/Math.abs(x)**3-mu*(x-1)/Math.abs(x-1)**3)')) near(residual,0,1e-12);
+    for (const dist of run('points.slice(3).flatMap(p=>[p.length(),p.distanceTo(earth.position)])')) near(dist,1,1e-12);
+    assert.equal(run('DISTANCE_EXPONENT=1.8; lagrangePoints(star,earth).length'),0);
+});
+
+test('shadow cones distinguish solar and lunar alignments from a miss', () => {
+    const run = model(['sun','earth','moon']);
+    run("const moon=findBody('moon'); earth.position.set(AU,0,0); moon.position.set(AU-.72,0,0)");
+    assert.equal(run('eclipseGeometry(star,moon,earth).solar'),true);
+    assert.equal(run('eclipseGeometry(star,earth,moon)'),null);
+    run('moon.position.set(AU+.72,0,0)');
+    assert.equal(run('eclipseGeometry(star,earth,moon).solar'),false);
+    assert.equal(run('moon.position.y=.1; eclipseGeometry(star,earth,moon)'),null);
+    near(run('zoneBounds(4)[1]'),3.34,1e-12);
+    near(run('bodyFacts(earth.userData).gravity'),9.82,.01);
 });
