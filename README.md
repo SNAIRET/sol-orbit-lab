@@ -56,7 +56,7 @@ Open **⋮** to change **Physics**, **View**, or **Time** settings. Under **View
 
 - Hover over Earth or Jupiter in the object list to reveal its moons. On a touchscreen, tap the planet and then the moon. Keyboard users can tab into the list and press Enter to select a moon.
 - Select a body and open the chart icon beside its name. Use **Compare with** to see two bodies’ mean radii, masses, densities, and surface gravities side by side. Surface gravity uses the Newtonian formula at the physical radius.
-- Under **View**, turn on **Lagrange points**, select two bodies, and click **Frame pair**. The five markers use the circular restricted three-body approximation at the current separation. This layer requires inverse-square gravity.
+- Under **View**, turn on **Lagrange points**, select two bodies, and click **Frame pair**. The markers assume a circular pair at its current separation and a test particle with the default gravity multiplier. This layer requires inverse-square gravity. With custom attraction multipliers, the two triangular points may cease to exist.
 - Enable **Habitable zone** under **View** for a single star. Change the luminosity in solar units to see the boundaries move.
 
 ## Experiments and measurements
@@ -75,13 +75,19 @@ Use **Download CSV** to export up to 720 of the most recent samples. Export befo
 
 ## How the model works
 
-SOL calculates gravity between every pair of bodies and integrates their motion with the velocity Verlet method. It takes smaller steps during close encounters, so the simulation may run below the requested speed. By default, collisions use physical radii independently of the display scale. Contact produces a perfectly inelastic merger that conserves mass and linear momentum. Volumes add, kinetic energy can decrease, and SOL begins a new measurement series. There is no fragmentation or spin transfer.
+SOL calculates gravity between every pair of bodies and integrates their motion with the velocity Verlet method. It shortens the step for strong accelerations and fast flybys, so the simulation may run below the requested speed. By default, collisions use physical radii independently of the display scale. Contact produces a perfectly inelastic merger that conserves mass and linear momentum. Volumes add, kinetic energy can decrease, and SOL begins a new measurement series. There is no fragmentation or spin transfer.
 
 Enable **Physics → Collisions on visual contact** to also merge planets and stars when their 3D spheres touch. The test uses the current distance scale and body sizes. Overlap in the camera view alone does not trigger a merger. Any pair involving a moon still uses physical radii. The switch takes effect on the next simulation step. Resetting the simulation or starting a preset restores physical collisions only.
 
-The recorded trajectory shows the path a body has already taken. **Prediction** estimates a two-body orbit from the current position and velocity. Gravity from other bodies can make the actual path diverge from that estimate.
+Changing a mass, star type, or gravity setting during a run changes the acceleration while preserving positions and velocities. The **Halve the Sun’s mass** preset starts a new system with orbital speeds calculated for the lighter Sun. Applying a new semimajor axis moves the planet and its bound moons together.
 
-Initial planetary positions use [JPL’s approximate planetary elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html). The Earth–Moon barycenter approximates Earth’s position. The Moon and the Galilean satellites use simplified [mean orbits](https://ssd.jpl.nasa.gov/sats/elem/). The Galilean moons have illustrative phases and procedurally generated surfaces. Mean radii are based on JPL data for [planets](https://ssd.jpl.nasa.gov/planets/phys_par.html) and [satellites](https://ssd.jpl.nasa.gov/sats/phys_par/).
+The recorded trajectory shows the path a body has already taken. **Prediction** estimates a two-body orbit from the current position and velocity. The line stops at physical contact with the central body, even when visual collisions are enabled. Gravity from other bodies can make the actual path diverge from that estimate.
+
+Initial planetary positions use [JPL’s approximate planetary elements](https://ssd.jpl.nasa.gov/planets/approx_pos.html). The starting position and velocity of the Earth–Moon barycenter follow the fitted orbit. SOL uses the same convention for Jupiter and its four modeled moons. The time scale comes from the [solar gravitational parameter and astronomical unit](https://ssd.jpl.nasa.gov/astro_par.html).
+
+The Moon and the Galilean satellites use simplified [mean orbits](https://ssd.jpl.nasa.gov/sats/elem/). The Galilean moons have illustrative phases and procedurally generated surfaces. Mean radii are based on JPL data for [planets](https://ssd.jpl.nasa.gov/planets/phys_par.html) and [satellites](https://ssd.jpl.nasa.gov/sats/phys_par/).
+
+A planet’s estimated year uses the motion of its center of mass with its bound moons. The local clock tracks rotation relative to the star from a nominal midnight at the start. Season labels use quarters of ecliptic longitude, following the northern hemisphere convention on Earth. They do not model climate or axial tilt.
 
 SOL checks the Sun, Earth and Moon for shadow cone intersections at each rendered frame. Eclipse times and the visible shadow are approximate. Fast playback can skip short events. Use the dedicated presets to study them.
 

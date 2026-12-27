@@ -43,6 +43,8 @@ const atlasSizes = {
 
 function atlasOrbitScale(data, linear) {
   if (linear || !data.distance) return 1;
+  const parent = planetData[data.key]?.parent;
+  if (parent && !data.parent) return atlasOrbitScale(planetData[parent], false);
   if (data.key === 'moon' && data.contactScale) {
     return atlasSizes.earth[0]*METERS_PER_PIXEL/1000/meanRadiiKm.earth;
   }
@@ -499,6 +501,9 @@ function createAtlasScene(chooseBody, {renderer, textures, icons}) {
     const enabled = view.lagrange && view.linear && !view.clean && view.mode !== 'focus';
     const points = enabled ? lagrangePoints(...view.pair) : [];
     markers.hidden = !points.length;
+    if (points.length) {
+      for (let i = 3; i < 5; i++) markers.children[i].hidden = i >= points.length;
+    }
     const used = [];
     markerBounds.length = 0;
     const close = points[0] && points[0].distanceTo(points[1])*scale<45;

@@ -243,6 +243,7 @@ const english = {
   "Длительность года (дни)": "Year length (days)",
   "Длительность суток (часы)": "Day length (hours)",
   "Условное местное время": "Estimated local time",
+  "Для расчёта орбиты необходимо притяжение.": "Orbital calculations require gravitational attraction.",
   "Условный сезон": "Estimated season",
   "Что показать на графике": "Graph quantity",
   "Отклонение": "Deviation",

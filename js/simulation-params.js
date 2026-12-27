@@ -1,21 +1,26 @@
 const AU = 300;
 const EARTH_YEAR = 365.25;
 
-// A test body at 1 AU around one solar mass completes an orbit in one Earth year.
-const TIME_UNIT_TO_DAYS = EARTH_YEAR / (2 * Math.PI * Math.pow(AU, 1.5));
+// JPL DE440, SI units. Simulation units use G = 1 and one solar mass.
+const ASTRONOMICAL_UNIT_METERS = 149597870700;
+const METERS_PER_PIXEL = ASTRONOMICAL_UNIT_METERS / AU;
+const G_SI = 6.67430e-11;
+const SOLAR_GM = 1.3271244004127942e20;
+const SOLAR_MASS = SOLAR_GM / G_SI;
+const TIME_UNIT_TO_DAYS = Math.sqrt(METERS_PER_PIXEL ** 3 / SOLAR_GM) / 86400;
 
 const starTypes = {
     sun: {
         name: "Солнце",
         radius: 20,
         color: 0xFFAA00,
-        mass: 1.989e30,
+        mass: SOLAR_MASS,
     },
     redDwarf: {
         name: "Красный карлик",
         radius: 10,
         color: 0xFF4500,
-        mass: 0.15 * 1.989e30,
+        mass: 0.15 * SOLAR_MASS,
     }
 };
 
@@ -30,7 +35,7 @@ const planetData = {
         inclination: 0,
         eccentricity: 0,
         rotationPeriod: 25.38,
-        mass: 1.989e30,
+        mass: SOLAR_MASS,
     },
     mercury: {
         name: "Меркурий",
@@ -38,7 +43,7 @@ const planetData = {
         color: 0x8C7853,
         period: 87.97,
         rotationPeriod: 58.6462,
-        mass: 3.301e23,
+        mass: 3.30103e23,
     },
     venus: {
         name: "Венера",
@@ -46,7 +51,7 @@ const planetData = {
         color: 0xFFB649,
         period: 224.7,
         rotationPeriod: -243.018,
-        mass: 4.867e24,
+        mass: 4.86731e24,
     },
     earth: {
         name: "Земля",
@@ -54,7 +59,7 @@ const planetData = {
         color: 0x1E90FF,
         period: EARTH_YEAR,
         rotationPeriod: 0.99726968,
-        mass: 5.972e24,
+        mass: 3.98600435507e14 / G_SI,
     },
     // Mean lunar elements with an illustrative initial phase.
     moon: {
@@ -62,7 +67,7 @@ const planetData = {
         parent: 'earth',
         radius: 1.36,
         color: 0xd0cfca,
-        distance: 384400 / 149597870.7 * AU,
+        distance: 384400000 / METERS_PER_PIXEL,
         period: 27.322,
         inclination: 5.145,
         ascendingNode: 1,
@@ -70,7 +75,7 @@ const planetData = {
         trueAnomaly: 300,
         eccentricity: 0.0549,
         rotationPeriod: 27.322,
-        mass: 7.346e22,
+        mass: 4.902800118e12 / G_SI,
     },
     mars: {
         name: "Марс",
@@ -78,7 +83,7 @@ const planetData = {
         color: 0xCD5C5C,
         period: 687,
         rotationPeriod: 1.02595676,
-        mass: 6.39e23,
+        mass: 6.41691e23,
     },
     jupiter: {
         name: "Юпитер",
@@ -86,7 +91,7 @@ const planetData = {
         color: 0xD2691E,
         period: 4333,
         rotationPeriod: 0.41354,
-        mass: 1.898e27,
+        mass: 1.898125e27,
     },
     saturn: {
         name: "Сатурн",
@@ -94,7 +99,7 @@ const planetData = {
         color: 0xFAD5A5,
         period: 10759,
         rotationPeriod: 0.44401,
-        mass: 5.683e26,
+        mass: 5.68317e26,
     },
     uranus: {
         name: "Уран",
@@ -102,7 +107,7 @@ const planetData = {
         color: 0x4FD0E7,
         period: 30687,
         rotationPeriod: -0.71833,
-        mass: 8.681e25,
+        mass: 8.68099e25,
     },
     neptune: {
         name: "Нептун",
@@ -110,11 +115,11 @@ const planetData = {
         color: 0x4169E1,
         period: 60190,
         rotationPeriod: 0.67125,
-        mass: 1.024e26,
+        mass: 1.024092e26,
     }
 };
 
-// JPL mean elements and rates per Julian century (Table 1, 1800–2050).
+// JPL fitted elements and rates per Julian century (Table 1, 1800–2050).
 // https://ssd.jpl.nasa.gov/planets/approx_pos.html
 const elements = {
     mercury: [0.38709927, 0.20563593, 7.00497902, 252.2503235, 77.45779628, 48.33076593,
@@ -150,7 +155,7 @@ for (const [key, name, km, radius, mass, period, e, tilt, phase, color] of [
     meanRadiiKm[key] = radius;
     planetData[key] = {
         name, parent:'jupiter', mass, color, radius:radius/1274, period, rotationPeriod:period,
-        distance:km/149597870.7*AU, inclination:3.13+tilt, eccentricity:e, phase
+        distance:km*1000/METERS_PER_PIXEL, inclination:3.13+tilt, eccentricity:e, phase
     };
 }
 

@@ -114,8 +114,8 @@ async function init(nextStage) {
     ]);
 }
 
-function createBodies() {
-    Object.keys(planetData).forEach(planetKey => {
+function createBodies(keys = Object.keys(planetData)) {
+    keys.forEach(planetKey => {
         const data = planetData[planetKey];
         const planet = new THREE.Object3D();
         const initialAngle = (data.trueAnomaly || 0) * Math.PI / 180;
@@ -138,6 +138,7 @@ function createBodies() {
 
         planets.push(planet);
     });
+    initializeCatalogOrbits();
 }
 
 function orbitCenter(planet) {
@@ -277,7 +278,10 @@ function updatePlanetEditorUI(planet) {
             const gravityValue = planet.userData.gravityScale ?? 1;
             gravitySlider.value = Math.min(gravityValue, 5);
             gravityDisplay.textContent = gravityValue.toFixed(1) + 'x';
-            if (gravityInput) gravityInput.value = gravityValue.toFixed(1);
+            if (gravityInput) {
+                gravityInput.step = planet.userData.mergedRadius ? 'any' : '0.1';
+                gravityInput.value = String(gravityValue);
+            }
         }
 
         if (sizeSlider && sizeDisplay) {
@@ -399,6 +403,7 @@ function setupAdvancedUI() {
 
     const updateKeplerPeriod = () => {
         if (!currentStarCount || selectedPlanet?.userData.parent) {
+            setLocalizedText(keplerPeriodValue, () => '—');
             setLocalizedText(keplerStatus, () => tr('Для расчёта орбиты вокруг звезды выберите планету.'));
             return null;
         }
@@ -415,20 +420,19 @@ function setupAdvancedUI() {
         }
         keplerAInput.value = a.toString();
 
-        const star = selectedPlanet && selectedPlanet.userData.distance > 0
-            ? getNearestStar(selectedPlanet)
-            : planets.find(p => p.userData.distance === 0);
-        const { mu, exponent } = star
-            ? getOrbitalMu(star.userData, selectedPlanet?.userData.distance > 0 ? selectedPlanet.userData : null)
-            : { mu: 1, exponent: 2 };
+        const body = selectedPlanet?.userData.distance ? selectedPlanet : null;
+        const star = body ? getNearestStar(body) : planets.find(p => !p.userData.distance);
+        const system = body ? planetSystem(body) : null;
+        const { mu, exponent } = getOrbitalMu(star.userData, body?.userData, system?.satelliteMass);
         const radiusPixels = a * AU;
-        let periodDays = NaN;
-        if (mu > 0 && radiusPixels > 0) {
-            const periodSimUnits = TWO_PI * Math.sqrt(Math.pow(radiusPixels, exponent + 1) / mu);
-            periodDays = periodSimUnits * TIME_UNIT_TO_DAYS;
+        if (!(mu > 0)) {
+            setLocalizedText(keplerPeriodValue, () => '—');
+            setLocalizedText(keplerStatus, () => tr('Для расчёта орбиты необходимо притяжение.'));
+            return null;
         }
+        const periodDays = TWO_PI * Math.sqrt(Math.pow(radiusPixels, exponent + 1) / mu) * TIME_UNIT_TO_DAYS;
         setLocalizedText(keplerPeriodValue, () => formatKeplerPeriod(periodDays));
-        return { a, periodDays };
+        return { a, periodDays, star, system };
     };
 
     keplerCalculateBtn?.addEventListener('click', () => {
@@ -443,7 +447,7 @@ function setupAdvancedUI() {
     keplerApplyBtn?.addEventListener('click', () => {
         const result = updateKeplerPeriod();
         if (!result) return;
-        const { a, periodDays } = result;
+        const { a, periodDays, star, system } = result;
         if (!selectedPlanet || selectedPlanet.userData.distance === 0) {
             if (keplerStatus) {
                 setLocalizedText(keplerStatus, () => tr('Выберите планету (не звезду), чтобы применить радиус.'));
@@ -452,36 +456,17 @@ function setupAdvancedUI() {
         }
 
         const data = selectedPlanet.userData;
-        const star = getNearestStar(selectedPlanet);
-        const center = star ? star.position : new THREE.Vector3();
-        const relative = new THREE.Vector3().subVectors(selectedPlanet.position, center);
-        const theta = getTrueAnomaly(relative, data);
-        const newDistance = a * AU;
-        const localPosition = orbitPosition({ ...data, distance: newDistance }, theta);
-
-        const shift = localPosition.clone().sub(relative);
-        for (const moon of planets.filter(p => p.userData.parent === data.key)) {
-            moon.position.add(shift);
-            moon.userData.initialPosition.copy(moon.position);
-            moon.userData.baseInitialPosition.copy(moon.position).sub(center);
-            moon.userData.velocity = null;
-        }
-        selectedPlanet.position.copy(center).add(localPosition);
+        const theta = getTrueAnomaly(system.position.clone().sub(star.position), data);
         data.velocityScale = 1;
-        data.distance = newDistance;
+        data.distance = a * AU;
         data.initialAngle = theta;
-        data.initialPosition = selectedPlanet.position.clone();
-        data.baseInitialPosition = localPosition.clone();
-        if (Number.isFinite(periodDays)) {
-            data.period = periodDays;
-        }
+        data.period = periodDays;
+        placePlanetSystem(selectedPlanet, system, orbitPosition(data, theta).add(star.position));
         delete data.baselineOrbitPeriodDays;
         delete data.baselineSiderealDays;
         delete data.baselineSolarDays;
         delete data.baselineEllipsePerimeterAu;
-        data.velocity = null;
-        data.acceleration = null;
-        initPhysics();
+        initPhysics(false);
         recomputePlanetPeriods();
         createAllPredefinedOrbits();
         refreshCatalog();
@@ -886,7 +871,7 @@ function setupAdvancedUIExtraBindings() {
         resetPlanetParamsBtn.addEventListener('click', () => {
             if (selectedPlanet) {
                 resetPlanetParameters(selectedPlanet);
-                initPhysics();
+                initPhysics(false);
                 recomputePlanetPeriods();
                 updatePlanetEditorUI(selectedPlanet);
             }
@@ -935,21 +920,7 @@ function setStarType(type, rebuild = true) {
         });
 
         if (!rebuild) return;
-        const anchor = sun.position;
-        planets.forEach(p => {
-            if (p.userData.distance > 0) {
-                const base = p.userData.baseInitialPosition || p.userData.initialPosition;
-                if (base) {
-                    p.position.set(base.x + anchor.x, base.y + anchor.y, base.z + anchor.z);
-                    p.userData.initialPosition = p.position.clone();
-                }
-                p.userData.velocity = null;
-                p.userData.acceleration = null;
-            }
-        });
-
-        recomputeStarVelocities();
-        initPhysics();
+        initPhysics(false);
         recomputePlanetPeriods();
         createAllPredefinedOrbits();
         refreshCatalog();
@@ -1019,6 +990,7 @@ function setStarCount(count) {
     };
 
     const previousAnchor = mainStar.position.clone();
+    const previousVelocity = mainStar.userData.velocity || new Vector3D();
     const starName = starData.name;
     if (count === 1) {
         mainStar.position.set(0, 0, 0);
@@ -1061,26 +1033,15 @@ function setStarCount(count) {
         planets.push(star3);
     }
 
-    const newAnchor = mainStar.position.clone();
-    const anchorDelta = new THREE.Vector3().subVectors(newAnchor, previousAnchor);
-    if (anchorDelta.lengthSq() > 0) {
-        planets.forEach(p => {
-            if (p.userData.distance > 0) {
-                p.position.add(anchorDelta);
-                if (p.userData.initialPosition) {
-                    p.userData.initialPosition.add(anchorDelta);
-                }
-            }
-        });
-    }
-
     recomputeStarVelocities();
-    planets.forEach(p => {
-        if (p.userData.distance > 0) {
-            p.userData.velocity = null;
-            p.userData.acceleration = null;
-        }
-    });
+    const anchorDelta = mainStar.position.clone().sub(previousAnchor);
+    const velocityDelta = new THREE.Vector3().subVectors(mainStar.userData.velocity, previousVelocity);
+    for (const p of planets) {
+        if (!p.userData.distance) continue;
+        p.position.add(anchorDelta);
+        p.userData.initialPosition.add(anchorDelta);
+        if (!p.userData.parent) boostSystem(p, velocityDelta);
+    }
 
     initPhysics();
     recomputePlanetPeriods();
@@ -1125,7 +1086,6 @@ function applyPlanetParameters(planet, massScale, velocityScale, sizeScale, grav
     sizeScale = sanitize(sizeScale, 1, 10);
     gravityScale = gravityScale === 0 ? 0 : sanitize(gravityScale, 1, 1000);
 
-    const oldMass = data.mass;
     const oldMassScale = data.massScale ?? 1.0;
     const oldVelocityScale = data.velocityScale ?? 1.0;
     const oldGravityScale = data.gravityScale ?? 1.0;
@@ -1142,18 +1102,8 @@ function applyPlanetParameters(planet, massScale, velocityScale, sizeScale, grav
         (oldVelocityScale !== velocityScale && !isSun) ||
         (oldGravityScale !== gravityScale);
 
-    if (isSun && gravityScale && (oldMass !== data.mass || oldGravityScale !== gravityScale)) {
-        planets.forEach(p => {
-            if (p.userData.distance > 0) {
-                p.userData.velocity = null;
-                p.userData.acceleration = null;
-            }
-        });
-        recomputeStarVelocities();
-    }
-
     if (!isSun && oldVelocityScale !== velocityScale) {
-        if (!data.velocity) initPhysics();
+        if (!data.velocity) initPhysics(false);
         scalePlanetVelocity(planet, velocityScale / oldVelocityScale);
     }
 
@@ -1161,42 +1111,26 @@ function applyPlanetParameters(planet, massScale, velocityScale, sizeScale, grav
     if (physicsChanged) {
         showTrails = true;
         document.getElementById('showTrails').classList.add('active');
-        initPhysics();
+        initPhysics(false);
         recomputePlanetPeriods();
     }
 }
 
 function resetPlanetParameters(planet) {
-    if (planet.userData.originalMass) {
-        planet.userData.mass = planet.userData.originalMass;
+    const data = planet.userData;
+    if (data.distance && data.velocityScale !== 1) {
+        scalePlanetVelocity(planet, 1 / data.velocityScale);
     }
-
-    planet.userData.massScale = 1.0;
-    planet.userData.velocityScale = 1.0;
-    planet.userData.gravityScale = 1.0;
-
-    const baseRadius = planet.userData.originalRadius || planet.userData.radius || 1;
-    planet.userData.sizeScale = (planet.userData.radius || baseRadius) / baseRadius;
-
-    for (const body of planets) {
-        if (body !== planet && body.userData.parent !== planet.userData.key) continue;
-        body.userData.velocity = null;
-        body.userData.acceleration = null;
-    }
-
-    if (planet.userData.distance === 0) {
-        for (const body of planets) {
-            if (body.userData.distance > 0) body.userData.velocity = null;
-        }
-        recomputeStarVelocities();
-    }
+    data.mass = data.originalMass;
+    data.massScale = data.velocityScale = data.gravityScale = 1;
+    data.sizeScale = data.radius / data.originalRadius;
+    updateFacts();
 }
 
 function recomputeStarVelocities() {
     const stars = planets.filter(p => p.userData.distance === 0);
     if (stars.length < 2) return;
     const sunMassBase = planetData?.sun?.mass || 1;
-    const distanceScale = Math.abs(window.DISTANCE_SCALE || 1) || 1;
     const exponent = window.DISTANCE_EXPONENT;
 
     const axisY = new THREE.Vector3(0, 1, 0);
@@ -1208,13 +1142,12 @@ function recomputeStarVelocities() {
         const { mu } = getOrbitalMu(s1.userData, s2.userData);
         const sep = new THREE.Vector3().subVectors(s2.position, s1.position);
         const dRaw = sep.length();
-        const softeningRaw = STAR_SOFTENING / Math.sqrt(Math.abs(distanceScale) || 1);
-        const d = Math.max(softeningRaw, dRaw || 1);
+        const d = Math.max(FORCE_CUTOFF, dRaw);
         const r1 = dRaw * (m2 / (m1 + m2));
         const r2 = dRaw - r1;
         const velDir = new THREE.Vector3().crossVectors(sep, axisY).normalize();
         if (!velDir.lengthSq()) velDir.set(0, 0, 1);
-        const omega = Math.sqrt(mu / (Math.pow(d, exponent) * (dRaw || 1)));
+        const omega = Math.sqrt(mu / Math.pow(d, exponent + 1));
         const v1 = omega * r1;
         const v2 = omega * r2;
         s1.userData.velocity = new Vector3D(velDir.x * v1, velDir.y * v1, velDir.z * v1);
@@ -1242,11 +1175,10 @@ function recomputeStarVelocities() {
                 const dy = other.position.y - star.position.y;
                 const dz = other.position.z - star.position.z;
                 const distance = Math.sqrt(dx * dx + dy * dy + dz * dz);
-                if (distance < 1) return;
-                const scaledDistance = distance * Math.sqrt(distanceScale);
-                const effectiveDistance = scaledDistance < STAR_SOFTENING ? STAR_SOFTENING : scaledDistance;
-                const otherMassRel = (getEffectiveMass(other.userData) || sunMassBase) / sunMassBase;
-                const magnitude = getGravityConstant() * otherMassRel * (star.userData.gravityScale ?? 1) / Math.pow(effectiveDistance, exponent);
+                if (distance < FORCE_CUTOFF) return;
+                const otherMassRel = getEffectiveMass(other.userData) / sunMassBase;
+                const magnitude = getGravityConstant() * otherMassRel * (star.userData.gravityScale ?? 1)
+                    / Math.pow(distance * Math.sqrt(window.DISTANCE_SCALE), exponent);
                 ax += (dx / distance) * magnitude;
                 ay += (dy / distance) * magnitude;
                 az += (dz / distance) * magnitude;
@@ -1291,16 +1223,7 @@ function applyPhysicsParameters(newG, newMassScale, newSunMassScale = 1.0, newDi
     showTrails = true;
     getCachedElement('showTrails').classList.add('active');
     clearTrails();
-
-    planets.forEach(planet => {
-        if (planet.userData.distance > 0 && orbitCenter(planet)) {
-            planet.userData.velocity = null;
-            planet.userData.acceleration = null;
-        }
-    });
-
-    recomputeStarVelocities();
-    initPhysics();
+    initPhysics(false);
     recomputePlanetPeriods();
 
     createAllPredefinedOrbits();

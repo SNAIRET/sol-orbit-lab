@@ -3,24 +3,32 @@ const findBody = key => planets.find(body => body.userData.key === key);
 // Collinear roots in units of the current separation, with the primary at x=0.
 function lagrangePoints(a, b) {
     if (!a || !b || a === b || window.DISTANCE_EXPONENT !== 2) return [];
-    const m1 = getEffectiveMass(a.userData), m2 = getEffectiveMass(b.userData);
-    if (!m1 || !m2) return [];
+    const m1 = getInertialMass(a.userData), m2 = getInertialMass(b.userData);
+    const g1 = a.userData.gravityScale ?? 1, g2 = b.userData.gravityScale ?? 1;
+    if (!m1 || !m2 || !g1 || !g2) return [];
+    // Unit-gravity test particle in a frame rotating at the pair's circular frequency.
     const mu = m2/(m1+m2);
+    const pullA = m1/(m1+m2)/g2, pullB = mu/g1;
     const delta = b.position.clone().sub(a.position);
     const normal = delta.clone().cross(new THREE.Vector3().subVectors(b.userData.velocity, a.userData.velocity));
     if (!normal.lengthSq()) return [];
-    const side = normal.normalize().cross(delta).multiplyScalar(Math.sqrt(3)/2);
     function root(lo, hi) {
         for (let i=0; i<55; i++) {
             const x = (lo+hi)/2;
-            const f = x-mu-(1-mu)*Math.sign(x)/x**2-mu*Math.sign(x-1)/(x-1)**2;
+            const f = x-mu-pullA*Math.sign(x)/x**2-pullB*Math.sign(x-1)/(x-1)**2;
             if (f > 0) hi=x;
             else lo=x;
         }
         return a.position.clone().addScaledVector(delta, (lo+hi)/2);
     }
-    const mid = a.position.clone().lerp(b.position,.5);
-    return [root(0,1), root(1,3), root(-2,0), mid.clone().add(side), mid.sub(side)];
+    const limit = 1 + Math.cbrt(pullA + pullB);
+    const points = [root(0,1), root(1,1+limit), root(-limit,0)];
+    const r1 = Math.cbrt(1/g2), r2 = Math.cbrt(1/g1);
+    if (r1+r2 <= 1 || Math.abs(r1-r2) >= 1) return points;
+    const x = (1+r1*r1-r2*r2)/2;
+    const mid = a.position.clone().addScaledVector(delta, x);
+    const side = normal.normalize().cross(delta).multiplyScalar(Math.sqrt(Math.max(0, r1*r1-x*x)));
+    return [...points, mid.clone().add(side), mid.sub(side)];
 }
 
 function zoneBounds(luminosity) {
@@ -47,8 +55,8 @@ function eclipseGeometry(star, blocker, receiver) {
     if (separation >= outer+1) return null;
     const solar = receiver.userData.key === 'earth';
     const kind = solar
-        ? separation > 1 ? 'Частичное' : inner < 0 ? 'Кольцеобразное' : 'Полное'
-        : separation >= inner+1 ? 'Полутеневое' : separation+1 <= inner ? 'Полное' : 'Частичное';
+        ? separation >= 1 + Math.abs(inner) ? 'Частичное' : inner < 0 ? 'Кольцеобразное' : 'Полное'
+        : inner <= 0 || separation >= inner+1 ? 'Полутеневое' : separation+1 <= inner ? 'Полное' : 'Частичное';
     return {axis, offset, inner, outer, solar, kind, receiver};
 }
 

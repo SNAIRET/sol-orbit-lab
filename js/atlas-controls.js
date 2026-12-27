@@ -202,7 +202,7 @@ function setupAtlas(graphics) {
     const data = selectedPlanet.userData;
     const facts = bodyFacts(data);
     const [mass,power] = getInertialMass(data).toExponential(2).split('e+');
-    const days = getCurrentPeriodDays(selectedPlanet,calculateOrbitEllipse(selectedPlanet));
+    const days = getCurrentPeriodDays(selectedPlanet,estimateOrbit(selectedPlanet));
     const stats = [
       ...(data.distance ? [
         ['Заданная полуось',data.parent ? format(data.distance*METERS_PER_PIXEL/1000)+' '+tr('км') : distanceUnit === 'KM' ? format(data.distance/AU*ASTRONOMICAL_UNIT_METERS/1e9)+' '+tr('млн км') : format(data.distance/AU)+' '+tr('а.е.')],

@@ -5,9 +5,6 @@ window.DISTANCE_SCALE = 1.0;
 let exponentFraction = [2, 1];
 window.DISTANCE_EXPONENT = 2;
 
-const ASTRONOMICAL_UNIT_METERS = 149597870700;
-const METERS_PER_PIXEL = ASTRONOMICAL_UNIT_METERS / AU;
-
 const elementCache = new Map();
 function getCachedElement(id) {
     const cached = elementCache.get(id);
@@ -28,9 +25,9 @@ const FORCE_VECTOR_SCALE = 400000;
 const MIN_VECTOR_LENGTH = 5;
 const MAX_VECTOR_LENGTH = 220;
 let vectorScaleFactor = 3;
-const STAR_SOFTENING = 20;
 const FORCE_CUTOFF = 1e-5;
 let maxPairFrequencySquared = 0;
+let maxTransitRateSquared = 0;
 const TWO_PI = Math.PI * 2;
 const MAX_SUBSTEP_DT = 2.5;
 const MAX_SUBSTEPS = 128;
@@ -62,64 +59,79 @@ class Vector3D {
     }
 }
 
-function initPhysics(recenter = true) {
-    if (!planets || planets.length === 0) {
-        console.warn('Планеты еще не созданы, пропускаем initPhysics');
-        return;
+function initialVelocity(body, satelliteMass = 0, position = body.position) {
+    const data = body.userData;
+    const primary = data.distance && orbitCenter(body);
+    if (!primary) return new Vector3D();
+
+    const radial = position.clone().sub(primary.position);
+    const r = Math.max(FORCE_CUTOFF, radial.length());
+    const { mu, exponent } = getOrbitalMu(primary.userData, data, satelliteMass);
+    const normal = new THREE.Vector3(0, 1, 0).applyQuaternion(data.orbitFrame);
+    const tangent = radial.clone().cross(normal).normalize();
+    const theta = getTrueAnomaly(radial, data);
+    let radialSpeed = 0;
+    let tangentialSpeed;
+    if (exponent === 2) {
+        const e = data.eccentricity;
+        const p = data.distance * (1 - e * e);
+        const speed = Math.sqrt(mu / p);
+        radialSpeed = speed * e * Math.sin(theta);
+        tangentialSpeed = speed * (1 + e * Math.cos(theta));
+    } else {
+        tangentialSpeed = Math.sqrt(mu * Math.pow(r, 1 - exponent));
     }
+    const v = radial.multiplyScalar(radialSpeed / r).addScaledVector(tangent, tangentialSpeed);
+    v.multiplyScalar(data.velocityScale ?? 1);
+    if (primary.userData.velocity) v.add(primary.userData.velocity);
+    return new Vector3D(v.x, v.y, v.z);
+}
 
-    planets.forEach(planet => {
+function planetSystem(body, moons = planets.filter(p => p.userData.parent === body.userData.key && calculateOrbitEllipse(p))) {
+    const satelliteMass = moons.reduce((sum, moon) => sum + getInertialMass(moon.userData), 0);
+    const totalMass = getInertialMass(body.userData) + satelliteMass;
+    const position = body.position.clone();
+    const velocity = new THREE.Vector3().copy(body.userData.velocity);
+    for (const moon of moons) {
+        const fraction = getInertialMass(moon.userData) / totalMass;
+        position.addScaledVector(moon.position.clone().sub(body.position), fraction);
+        velocity.addScaledVector(new THREE.Vector3().subVectors(moon.userData.velocity, body.userData.velocity), fraction);
+    }
+    return { position, velocity, moons, satelliteMass };
+}
+
+// Translate and boost the entire system, preserving the internal motion of the moons.
+function placePlanetSystem(body, system, position) {
+    const origin = orbitCenter(body).position;
+    const velocity = initialVelocity(body, system.satelliteMass, position);
+    const delta = new THREE.Vector3().subVectors(velocity, system.velocity);
+    const shift = position.clone().sub(system.position);
+    for (const member of [body, ...system.moons]) {
+        const data = member.userData;
+        member.position.add(shift);
+        data.initialPosition.copy(member.position);
+        data.baseInitialPosition.copy(member.position).sub(origin);
+        data.velocity.x += delta.x;
+        data.velocity.y += delta.y;
+        data.velocity.z += delta.z;
+    }
+}
+
+function initializeCatalogOrbits() {
+    for (const body of planets) body.userData.velocity = initialVelocity(body);
+    for (const body of planets) {
+        const moons = planets.filter(p => p.userData.parent === body.userData.key);
+        if (moons.length) placePlanetSystem(body, planetSystem(body, moons), body.position);
+    }
+}
+
+function initPhysics(recenter = true) {
+    if (!planets.length) return;
+    for (const planet of planets) {
         const data = planet.userData;
-
-        if (!data.velocity) {
-            if (data.distance > 0) {
-                const primary = orbitCenter(planet);
-                if (primary) {
-                    const relPos = new THREE.Vector3().subVectors(planet.position, primary.position);
-                    const r = Math.max(FORCE_CUTOFF, relPos.length());
-                    const { mu, exponent } = getOrbitalMu(primary.userData, data);
-                    const eccentricity = Math.min(Math.max(Math.abs(data.eccentricity || 0), 0), 0.95);
-                    const semiMajorAxis = Math.max(Math.abs(data.distance || r), 1e-6);
-                    const planeNormal = new THREE.Vector3(0, 1, 0).applyQuaternion(data.orbitFrame);
-                    const radialUnit = relPos.clone().divideScalar(r);
-                    const tangentialUnit = new THREE.Vector3().crossVectors(radialUnit, planeNormal);
-                    if (!tangentialUnit.lengthSq()) tangentialUnit.copy(new THREE.Vector3(0, 0, 1));
-                    tangentialUnit.normalize();
-
-                    let radialSpeed = 0;
-                    let tangentialSpeed;
-                    if (Math.abs(exponent - 2) < 1e-9) {
-                        const h = Math.sqrt(Math.max(mu * semiMajorAxis * (1 - eccentricity * eccentricity), 0));
-                        tangentialSpeed = h / r;
-                        const radialSpeedSq = mu * (2 / r - 1 / semiMajorAxis) - tangentialSpeed * tangentialSpeed;
-                        const theta = getTrueAnomaly(relPos, data);
-                        const direction = Math.sin(theta) < 0 ? -1 : 1;
-                        radialSpeed = direction * Math.sqrt(Math.max(0, radialSpeedSq));
-                    } else {
-                        // For a central force proportional to 1/rⁿ, circular speed obeys v² = μr^(1−n).
-                        tangentialSpeed = Math.sqrt(Math.max(mu * Math.pow(r, 1 - exponent), 0));
-                    }
-
-                    radialSpeed *= data.velocityScale ?? 1;
-                    tangentialSpeed *= data.velocityScale ?? 1;
-                    const primaryVelocity = primary.userData.velocity || new Vector3D(0, 0, 0);
-                    data.velocity = new Vector3D(
-                        radialUnit.x * radialSpeed + tangentialUnit.x * tangentialSpeed + primaryVelocity.x,
-                        radialUnit.y * radialSpeed + tangentialUnit.y * tangentialSpeed + primaryVelocity.y,
-                        radialUnit.z * radialSpeed + tangentialUnit.z * tangentialSpeed + primaryVelocity.z
-                    );
-                } else {
-                    data.velocity = new Vector3D(0, 0, 0);
-                }
-            } else {
-                data.velocity = new Vector3D(0, 0, 0);
-            }
-        }
-
-        if (!data.acceleration) {
-            data.acceleration = new Vector3D(0, 0, 0);
-        }
-    });
+        data.velocity ??= initialVelocity(planet);
+        data.acceleration ??= new Vector3D();
+    }
 
     let totalMass = 0;
     let totalVx = 0;
@@ -181,9 +193,9 @@ function getGravityConstant() {
     return window.G * Math.pow(AU, window.DISTANCE_EXPONENT - 2);
 }
 
-function getOrbitalMu(starData, companion = null) {
+function getOrbitalMu(starData, companion = null, additionalMass = 0) {
     const exponent = window.DISTANCE_EXPONENT;
-    const mass = getInertialMass(starData) + (companion ? getInertialMass(companion) : 0);
+    const mass = getInertialMass(starData) + (companion ? getInertialMass(companion) : 0) + additionalMass;
     const coupling = (starData.gravityScale ?? 1) * (companion?.gravityScale ?? 1);
     const mu = getGravityConstant() * coupling * (mass / planetData.sun.mass) /
         Math.pow(window.DISTANCE_SCALE, exponent / 2);
@@ -214,7 +226,7 @@ function recomputeAccelerations() {
     if (!planets || planets.length === 0) return;
     const distanceScale = Math.abs(window.DISTANCE_SCALE || 1) || 1;
     const distanceExponent = (Number.isFinite(window.DISTANCE_EXPONENT) ? window.DISTANCE_EXPONENT : 2);
-    maxPairFrequencySquared = 0;
+    let frequencySquared = 0, transitRateSquared = 0;
     const rootScale = Math.sqrt(distanceScale);
     const usePow = Math.abs(distanceExponent - 2) > 1e-9;
     const gravitationalConstant = getGravityConstant();
@@ -228,13 +240,12 @@ function recomputeAccelerations() {
         const massA = relativeMassCache[i];
         const dataA = planetA.userData;
         const posA = planetA.position;
-        const isStarA = dataA.distance === 0;
 
         for (let j = i + 1; j < count; j++) {
             const planetB = planets[j];
+            const dataB = planetB.userData;
             const massB = relativeMassCache[j];
             const posB = planetB.position;
-            const isStarB = planetB.userData.distance === 0;
 
             const dx = posB.x - posA.x;
             const dy = posB.y - posA.y;
@@ -245,13 +256,9 @@ function recomputeAccelerations() {
 
             if (distance < FORCE_CUTOFF) continue;
 
-            const bothStars = isStarA && isStarB;
-            const effectiveDistance = (bothStars && scaledDistance < STAR_SOFTENING)
-                ? STAR_SOFTENING
-                : scaledDistance;
             const distancePowered = usePow
-                ? Math.pow(effectiveDistance, distanceExponent)
-                : (effectiveDistance * effectiveDistance);
+                ? Math.pow(scaledDistance, distanceExponent)
+                : scaledDistance * scaledDistance;
             if (!Number.isFinite(distancePowered) || distancePowered === 0) continue;
 
             const invDistance = 1 / distance;
@@ -260,8 +267,15 @@ function recomputeAccelerations() {
             const dirZ = dz * invDistance;
             const factor = gravitationalConstant / distancePowered;
             const accelMagnitudeA = factor * massB * (dataA.gravityScale ?? 1);
-            const accelMagnitudeB = factor * massA * (planetB.userData.gravityScale ?? 1);
-            maxPairFrequencySquared = Math.max(maxPairFrequencySquared, (accelMagnitudeA + accelMagnitudeB) / distance);
+            const accelMagnitudeB = factor * massA * (dataB.gravityScale ?? 1);
+            const relativeAcceleration = accelMagnitudeA + accelMagnitudeB;
+            if (!relativeAcceleration) continue;
+            const frequency = relativeAcceleration * invDistance;
+            if (frequency > frequencySquared) frequencySquared = frequency;
+            const a = dataA.velocity, b = dataB.velocity;
+            const vx = a.x - b.x, vy = a.y - b.y, vz = a.z - b.z;
+            const rate = (vx*vx + vy*vy + vz*vz) / distanceSquared;
+            if (rate > transitRateSquared) transitRateSquared = rate;
 
             if (massB !== 0) {
                 dataA.acceleration.x += dirX * accelMagnitudeA;
@@ -270,13 +284,14 @@ function recomputeAccelerations() {
             }
 
             if (massA !== 0) {
-                const dataB = planetB.userData;
                 dataB.acceleration.x -= dirX * accelMagnitudeB;
                 dataB.acceleration.y -= dirY * accelMagnitudeB;
                 dataB.acceleration.z -= dirZ * accelMagnitudeB;
             }
         }
     }
+    maxPairFrequencySquared = frequencySquared;
+    maxTransitRateSquared = transitRateSquared;
 }
 
 function updateCenterOfMass() {
@@ -420,9 +435,13 @@ function physicalRadiusKm(data) {
     return data.mergedRadius ?? meanRadiiKm[data.distance ? data.key : currentStarType];
 }
 
+function contactDistance(a, b) {
+    return (physicalRadiusKm(a) + physicalRadiusKm(b)) * 1000 / METERS_PER_PIXEL;
+}
+
 function bodyFacts(d) {
     const radius = physicalRadiusKm(d), mass = getInertialMass(d);
-    return {radius, mass, density:mass/(4*Math.PI/3*radius**3*1e12), gravity:6.67430e-11*mass/(radius*1000)**2};
+    return {radius, mass, density:mass/(4*Math.PI/3*radius**3*1e12), gravity:G_SI*mass/(radius*1000)**2};
 }
 
 // A Verlet drift is parabolic. Bound its deviation from the chord before subdividing.
@@ -485,10 +504,9 @@ function firstImpact(dt, view = atlasUI?.view) {
     let hit;
     for (let i=0; i<planets.length; i++) {
         const a = planets[i], u = a.userData;
-        const ra = physicalRadiusKm(u);
         for (let j=i+1; j<planets.length; j++) {
             const b = planets[j], v = b.userData;
-            const r = (ra + physicalRadiusKm(v))*1000/METERS_PER_PIXEL;
+            const r = contactDistance(u, v);
             let time = impactTime(dt, a.position, u, b.position, v, r);
             if (visual && visualShapes[i] && visualShapes[j]) {
                 const s = visualShapes[i], t = visualShapes[j];
@@ -540,8 +558,10 @@ function mergeBodies(a,b) {
     for (const axis of ['x','y','z']) u.velocity[axis] += (v.velocity[axis]-u.velocity[axis])*fraction;
     const radius = physicalRadiusKm(u);
     u.mergedRadius = Math.cbrt(radius**3 + physicalRadiusKm(v)**3);
+    const gravity = u.gravityScale ?? 1;
+    u.gravityScale = gravity + ((v.gravityScale ?? 1) - gravity) * fraction;
     u.originalMass = u.mass = (ma+mb)/(u.distance ? window.MASS_SCALE : window.SUN_MASS_SCALE);
-    u.massScale = 1;
+    u.massScale = u.velocityScale = 1;
     if (selectedPlanet === b) selectedPlanet = a;
     removeBody(b);
     if (atlasUI) announceCollision(u.name, v.name);
@@ -563,11 +583,12 @@ function updatePhysics(deltaTime, stepDays = null) {
         accelScratch = new Float64Array(count * 3);
     }
 
-    // Limit the angular step during close encounters.
+    // Resolve both gravitational curvature and fast passages between weakly attracting bodies.
     const angularStep = 0.02 / Math.max(1, Math.abs(window.DISTANCE_EXPONENT - 2));
     let integrated = 0;
     for (let step = 0; step < budget && integrated < dtTotal; step++) {
-        const limit = Math.min(dtTotal - integrated, MAX_SUBSTEP_DT, angularStep / Math.sqrt(maxPairFrequencySquared));
+        const limit = Math.min(dtTotal - integrated, MAX_SUBSTEP_DT,
+            angularStep / Math.sqrt(maxPairFrequencySquared), .05 / Math.sqrt(maxTransitRateSquared));
         const impact = firstImpact(limit);
         const dt = impact?.time ?? limit;
         integrated += dt;
@@ -692,7 +713,6 @@ function calculateSystemEnergy() {
         const planetA = planets[i];
         const massA = gravitationalMasses[i];
         if (!massA) continue;
-        const isStarA = planetA.userData.distance === 0;
         for (let j = i + 1; j < count; j++) {
             const massB = gravitationalMasses[j];
             if (!massB) continue;
@@ -704,23 +724,8 @@ function calculateSystemEnergy() {
             // Below the force cutoff, the potential is constant.
             const distance = Math.max(FORCE_CUTOFF, Math.sqrt(dx * dx + dy * dy + dz * dz));
 
-            const bothStars = isStarA && planetB.userData.distance === 0;
             const coupling = (gravitationalConstant * massA * massB) / distanceScalePow;
-            const softenedDistance = bothStars
-                ? Math.max(distance, STAR_SOFTENING / Math.sqrt(distanceScale))
-                : distance;
-
-            if (bothStars && distance < softenedDistance) {
-                const S = softenedDistance;
-                if (Math.abs(exponent - 1) < 1e-6) {
-                    potentialSim += coupling * (distance / S + Math.log(S) - 1);
-                } else {
-                    potentialSim += coupling * (
-                        distance / Math.pow(S, exponent) -
-                        (exponent / (exponent - 1)) * Math.pow(S, 1 - exponent)
-                    );
-                }
-            } else if (Math.abs(exponent - 1) < 1e-6) {
+            if (Math.abs(exponent - 1) < 1e-6) {
                 potentialSim += coupling * Math.log(distance);
             } else {
                 potentialSim -= coupling / ((exponent - 1) * Math.pow(distance, exponent - 1));
@@ -761,12 +766,13 @@ function calculateSystemMomentum() {
     };
 }
 
-function resetSimulation() {
+function resetSimulation(sunMassScale = 1) {
     const key = selectedPlanet?.userData.key;
     clearTimeout(starDistanceUpdateTimer);
     starDistanceUpdateTimer = null;
     currentTime = 0;
-    window.G = window.MASS_SCALE = window.SUN_MASS_SCALE = window.DISTANCE_SCALE = 1;
+    window.G = window.MASS_SCALE = window.DISTANCE_SCALE = 1;
+    window.SUN_MASS_SCALE = sunMassScale;
     window.DISTANCE_EXPONENT = 2;
     exponentFraction = [2, 1];
     starDistance = Number(getCachedElement('starDistanceSlider').defaultValue);
@@ -862,27 +868,35 @@ function createAllPredefinedOrbits() {
 }
 
 // Equal steps in eccentric anomaly close an ellipse without numerical drift.
-function writePredictedEllipse(position, relative, elements) {
+function writePredictedEllipse(position, relative, elements, contact) {
     const {semiMajorAxis:a, semiMinorAxis:b, eccentricity:e, eVec, hVec} = elements;
     const x = e > 1e-10 ? eVec.normalize() : relative.clone().normalize();
     const y = hVec.cross(x).normalize();
     const start = Math.atan2(relative.dot(y)/b, relative.dot(x)/a+e);
+    let span = TWO_PI;
+    if (e > 0 && a * (1 - e) <= contact) {
+        // Inbound intersection, r = a(1 − e cos E).
+        const end = -Math.acos(THREE.MathUtils.clamp((1 - contact/a) / e, -1, 1));
+        span = (end - start + TWO_PI) % TWO_PI;
+    }
     position.setXYZ(0, relative.x, relative.y, relative.z);
-    for (let i = 1; i < TRAIL_SEGMENTS; i++) {
-        const angle = start + TWO_PI*i/TRAIL_SEGMENTS;
+    for (let i = 1; i <= TRAIL_SEGMENTS; i++) {
+        const angle = start + span*i/TRAIL_SEGMENTS;
         const u = a*(Math.cos(angle)-e), v = b*Math.sin(angle);
         position.setXYZ(i, x.x*u+y.x*v, x.y*u+y.y*v, x.z*u+y.z*v);
     }
-    position.copyAt(TRAIL_SEGMENTS, position, 0);
+    if (span === TWO_PI) position.copyAt(TRAIL_SEGMENTS, position, 0);
 }
 
 function updateEnhancedTrail(planet, force = false) {
     const data = planet.userData;
     if (!showTrails || !data.distance) return;
     const primary = orbitCenter(planet);
-    if (!primary) return;
-    if (!force && data.predictionCenter === primary && ++data.orbitUpdateCounter < 120) return;
-    data.orbitUpdateCounter = 0;
+    if (!primary) {
+        if (data.dynamicOrbit) data.dynamicOrbit.visible = false;
+        return;
+    }
+    if (!force && data.predictionCenter === primary && currentTime < data.nextPredictionTime) return;
     data.predictionCenter = primary;
     const { mu, exponent } = getOrbitalMu(primary.userData, data);
     if (!(mu > 0)) {
@@ -903,14 +917,22 @@ function updateEnhancedTrail(planet, force = false) {
 
     const position = orbit.geometry.getAttribute('position');
     const relative = new THREE.Vector3().subVectors(planet.position, primary.position);
+    const velocity = new THREE.Vector3().subVectors(data.velocity, primary.userData.velocity);
+    const distance = relative.length();
+    const contact = contactDistance(data, primary.userData);
     const ellipse = calculateOrbitEllipse(planet);
-    let count;
-    if (ellipse && ellipse.semiMajorAxis < 20*relative.length()) {
-        writePredictedEllipse(position, relative, ellipse);
-        count = TRAIL_SEGMENTS+1;
-    } else {
-        const velocity = new THREE.Vector3().subVectors(data.velocity, primary.userData.velocity);
-        count = writeOpenPrediction(position, relative, velocity, mu, exponent);
+    const analytic = ellipse && ellipse.semiMajorAxis < 20*distance;
+    const closed = analytic && ellipse.semiMajorAxis * (1 - ellipse.eccentricity) > contact;
+    const rate = Math.max(velocity.length() / distance, Math.sqrt(mu / Math.pow(distance, exponent+1)));
+    data.nextPredictionTime = currentTime + (closed ? .1 : .001) * TIME_UNIT_TO_DAYS / rate;
+    let count = 0;
+    if (distance > contact) {
+        if (analytic) {
+            writePredictedEllipse(position, relative, ellipse, contact);
+            count = TRAIL_SEGMENTS+1;
+        } else {
+            count = writeOpenPrediction(position, relative, velocity, mu, exponent, contact);
+        }
     }
     orbit.geometry.setDrawRange(0, count);
     position.needsUpdate = true;
@@ -918,7 +940,7 @@ function updateEnhancedTrail(planet, force = false) {
 }
 
 // Escape paths and non-Keplerian predictions must not join back to their starting point.
-function writeOpenPrediction(position, p, v, mu, exponent) {
+function writeOpenPrediction(position, p, v, mu, exponent, contact) {
     const maxStep = TWO_PI*p.length() / (Math.max(v.length(), 1e-6)*TRAIL_SEGMENTS);
     let count = 0;
     while (count <= TRAIL_SEGMENTS) {
@@ -926,8 +948,17 @@ function writeOpenPrediction(position, p, v, mu, exponent) {
         if (!(r > FORCE_CUTOFF && r < 1e30)) break;
         position.setXYZ(count++, p.x, p.y, p.z);
         const factor = mu / Math.pow(r, exponent+1);
-        const dt = Math.min(maxStep, .04/Math.sqrt(factor));
+        const speed = v.length();
+        const dt = Math.min(maxStep, .04/Math.sqrt(factor), .05*r/speed);
         if (!(dt > 0) || !Number.isFinite(dt)) break;
+        if (r - contact <= dt * (speed + .5*dt*factor*r)) {
+            const t = contactTime(p.x,p.y,p.z, v.x,v.y,v.z, -p.x*factor,-p.y*factor,-p.z*factor, contact,dt);
+            if (t <= dt) {
+                p.multiplyScalar(1 - .5*t*t*factor).addScaledVector(v,t);
+                if (count <= TRAIL_SEGMENTS) position.setXYZ(count++, p.x, p.y, p.z);
+                break;
+            }
+        }
         v.addScaledVector(p, -.5*dt*factor);
         p.addScaledVector(v, dt);
         const next = p.length();
@@ -975,41 +1006,59 @@ function getSeasonLabelByFraction(fraction) {
 }
 
 function getPlanetSeason(planet) {
-    const relative = planet.position.clone().sub(getNearestStar(planet).position);
-    const angle = getTrueAnomaly(relative, planet.userData);
-    return getSeasonLabelByFraction((angle - planet.userData.initialAngle) / TWO_PI + 1e-12);
+    if (!planet?.userData.distance || planet.userData.parent) return null;
+    const star = getNearestStar(planet);
+    if (!star) return null;
+    const relative = planet.position.clone().sub(star.position);
+    // Northern seasons on Earth, conventional ecliptic quadrants for other planets.
+    return getSeasonLabelByFraction(Math.atan2(relative.z, relative.x) / TWO_PI - .25);
 }
 
 function getSolarDayLengthDays(planet, orbitDays = planet?.userData.currentPeriodDays) {
     if (!planet || planet.userData.distance === 0 || !Number.isFinite(orbitDays)) return null;
-    if (planet.userData.parent) orbitDays = calculateOrbitEllipse(orbitCenter(planet))?.periodDays;
+    if (planet.userData.parent) orbitDays = estimateOrbit(orbitCenter(planet))?.periodDays;
     if (!Number.isFinite(orbitDays)) return null;
     const rotation = planet.userData.rotationPeriod;
     return computeSolarDayLength(rotation, orbitDays, Math.sign(rotation));
 }
 
 function getDayNightInfo() {
-    const rotationDays = getSolarDayLengthDays(selectedPlanet);
-    if (!Number.isFinite(rotationDays) || rotationDays <= 0) return null;
+    if (!selectedPlanet?.userData.distance) return null;
+    const data = selectedPlanet.userData;
+    const star = getNearestStar(selectedPlanet);
+    if (!star || !data.rotationPeriod) return null;
 
-    const localDayFraction = (((currentTime / rotationDays) % 1) + 1) % 1;
-    const hours = Math.floor(localDayFraction * 24);
-    const minutes = Math.floor((localDayFraction * 24 - hours) * 60);
+    // Use the actual change in solar longitude, even when the orbit is not periodic.
+    const rel = selectedPlanet.position.clone().sub(star.position);
+    const frame = data.parent ? orbitCenter(selectedPlanet).userData : data;
+    const angle = getTrueAnomaly(rel, frame) - getTrueAnomaly(data.baseInitialPosition, frame);
+    const turns = currentTime / Math.abs(data.rotationPeriod) - Math.sign(data.rotationPeriod) * angle / TWO_PI;
+    const minutesOfDay = Math.floor((turns - Math.floor(turns)) * 1440 + 1e-8) % 1440;
+    const hours = Math.floor(minutesOfDay / 60);
+    const minutes = minutesOfDay % 60;
     const state = hours >= 6 && hours < 18 ? tr('День') : tr('Ночь');
     const timeLabel = `${hours.toString().padStart(2, '0')}:${minutes.toString().padStart(2, '0')}`;
     
     return { state, timeLabel };
 }
 
-function calculateOrbitEllipse(planet) {
+// Periods use the bound system's barycentre. Predictions use the selected body's state.
+function estimateOrbit(planet) {
+    const orbit = calculateOrbitEllipse(planet);
+    if (!orbit || planet.userData.parent) return orbit;
+    const system = planetSystem(planet);
+    return system.moons.length ? calculateOrbitEllipse(planet, system) : orbit;
+}
+
+function calculateOrbitEllipse(planet, system = null) {
     if (!planet || planet.userData?.distance === 0) return null;
     const primary = orbitCenter(planet);
     if (!primary) return null;
 
-    const velocityData = planet.userData?.velocity;
+    const velocityData = system?.velocity ?? planet.userData.velocity;
     if (!velocityData) return null;
 
-    const rVec = new THREE.Vector3().subVectors(planet.position, primary.position);
+    const rVec = new THREE.Vector3().subVectors(system?.position ?? planet.position, primary.position);
     const vVec = new THREE.Vector3(velocityData.x, velocityData.y, velocityData.z);
     const primaryVelocity = primary.userData?.velocity;
     if (primaryVelocity) {
@@ -1018,7 +1067,7 @@ function calculateOrbitEllipse(planet) {
         vVec.z -= primaryVelocity.z;
     }
 
-    const { mu, exponent } = getOrbitalMu(primary.userData, planet.userData);
+    const { mu, exponent } = getOrbitalMu(primary.userData, planet.userData, system?.satelliteMass);
     const r = rVec.length();
     const v2 = vVec.lengthSq();
     if (!Number.isFinite(mu) || mu <= 0 || !Number.isFinite(r) || r === 0 || !Number.isFinite(v2)) {
@@ -1190,7 +1239,7 @@ function updateOrbitInfoUI(force = false) {
     
     if (!ellipseEl && !speedEl && !lengthEl && !stateEl) return;
     
-    const orbitStats = calculateOrbitEllipse(selectedPlanet);
+    const orbitStats = estimateOrbit(selectedPlanet);
     
     const formatDelta = (current, base) => {
         if (!Number.isFinite(current) || !Number.isFinite(base)) return '';
@@ -1343,7 +1392,7 @@ function recomputePlanetPeriods() {
             planet.userData.currentPeriodDays = null;
             return;
         }
-        const stats = calculateOrbitEllipse(planet);
+        const stats = estimateOrbit(planet);
         planet.userData.currentPeriodDays = getCurrentPeriodDays(planet, stats);
     });
 }

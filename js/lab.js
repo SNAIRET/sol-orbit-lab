@@ -48,7 +48,7 @@ function runScenario() {
     getCachedElement('labNotice').hidden = true;
     const key = getCachedElement('scenario').value;
     startPaused();
-    resetSimulation();
+    resetSimulation(key === 'mass' ? .5 : 1);
     const earth = planets.find(p => p.userData.key === 'earth');
     selectPlanet(earth);
     switch (key) {

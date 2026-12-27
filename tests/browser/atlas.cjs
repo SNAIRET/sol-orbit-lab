@@ -171,6 +171,12 @@ async function check(page) {
     assert.equal(await page.evaluate(() => simulationActive),false);
     await click('#stopSimulationBtn');
     await panel('physics');
+    const lunarState = () => page.evaluate(() => {
+        const earth = findBody('earth'), moon = findBody('moon');
+        return [...moon.position.clone().sub(earth.position).toArray(),
+            ...new THREE.Vector3().subVectors(moon.userData.velocity, earth.userData.velocity).toArray()];
+    });
+    const lunarBefore = await lunarState();
     await page.fill('#newtonG','1.5');
     await click('#applyPhysics');
     assert.equal(await page.evaluate(()=>window.G),1.5);
@@ -178,6 +184,9 @@ async function check(page) {
     await page.fill('#keplerSemiMajorAxis','1.2');
     await click('#applyKepler');
     assert.equal(await page.evaluate(()=>selectedPlanet.userData.distance),360);
+    const lunarAfter = await lunarState();
+    lunarAfter.forEach((value, i) => assert.ok(Math.abs(value - lunarBefore[i]) < 1e-11));
+    assert.ok(await page.evaluate(() => Math.abs(estimateOrbit(selectedPlanet).semiMajorAxis - 360) < 1e-8));
     await click('[data-formula=energy]');
     await click('#calculateEnergy');
     assert.notEqual(await page.textContent('#energyTotal'),'—');
@@ -194,7 +203,14 @@ async function check(page) {
     assert.equal(await page.evaluate(()=>selectedPlanet.userData.velocityScale),1);
     await settings();
     await panel('physics');
+    const earthMotion = () => page.evaluate(() => {
+        const earth = findBody('earth');
+        return [...earth.position.toArray(), ...new THREE.Vector3().copy(earth.userData.velocity).toArray()];
+    });
+    const beforeDwarf = await earthMotion();
     await click('#starTypeRedDwarf');
+    assert.deepEqual(await earthMotion(), beforeDwarf);
+    assert.equal(await page.evaluate(() => estimateOrbit(findBody('earth'))), null);
     await click('#starCount2');
     assert.equal(await page.locator('#objects button').count(),15);
     await click('#starCount3');
@@ -238,14 +254,20 @@ async function check(page) {
     await click('#earth');
     await click('#inspect');
     await click('#details');
+    assert.match(await page.textContent('#dayNightSpeedValue'), /Нет замкнутого эллипса/);
+    await click('#closeOrbitInfo');
+    await click('#labToggle');
+    await page.selectOption('#scenario', 'axis');
+    await click('#runScenario');
+    assert.ok(await page.evaluate(()=>isPaused && planets.length === 14));
+    await click('#earth');
+    await click('#inspect');
+    await click('#details');
     assert.ok(await page.isVisible('#orbitInfoPanel'));
     assert.match(await page.textContent('#dayNightStateValue'), /, \d{2}:\d{2}$/);
     assert.deepEqual(await page.locator('#orbitInfoPanel .info-line').evaluateAll(lines =>
         lines.map(line => getComputedStyle(line).fontWeight)), ['400','400','400','400']);
     await click('#closeOrbitInfo');
-    await click('#labToggle');
-    await click('#runScenario');
-    assert.ok(await page.evaluate(()=>isPaused && planets.length === 14));
     assert.equal(await page.locator('#sky canvas#space').count(), 1);
     await click('[data-mode=top]');
     await page.reload();

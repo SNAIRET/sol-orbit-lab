@@ -18,8 +18,7 @@ function model(keys = ['sun', 'earth']) {
     run(`
         const realRestart = restartMeasurements, realRecord = recordEnergySample;
         restartMeasurements = recordEnergySample = () => {};
-        createBodies();
-        if (keys) planets = planets.filter(p => keys.includes(p.userData.key));
+        createBodies(keys ?? undefined);
         const star = planets[0], earth = planets.find(p => p.userData.key === 'earth');
         initPhysics();
         recomputePlanetPeriods();
@@ -41,15 +40,64 @@ test('Earth starts at its January position, solar day is about 24 h', () => {
     near(run('computeSolarDayLength(-243,224.7,-1)'), 116.75, 0.1);
 });
 
-test('all initial ellipses recover their catalogue elements', () => {
+test('planetary barycentres and satellite orbits recover their catalogue elements', () => {
     const run = model(null);
     for (const [actualAxis, axis, actualE, e] of run(`planets.slice(1).map(p => {
-        const stats = calculateOrbitEllipse(p);
+        const stats = estimateOrbit(p);
         return [stats.semiMajorAxis, p.userData.distance, stats.eccentricity, p.userData.eccentricity];
     })`)) {
         near(actualAxis, axis, 1e-7);
         near(actualE, e, 1e-9);
     }
+});
+
+test('the catalogue sets both position and velocity of each planet–moon barycentre', () => {
+    const run = model(null);
+    const errors = run(`
+        const errors = [];
+        for (const date of ['1800-01-02', '2025-01-01', '2050-12-31']) {
+            setEpoch(date);
+            planets = [];
+            createBodies();
+            initPhysics();
+            for (const key of ['earth', 'jupiter']) {
+                const body = findBody(key);
+                const members = planets.filter(p => p === body || p.userData.parent === key);
+                const mass = members.reduce((sum, p) => sum + p.userData.mass, 0);
+                const center = new THREE.Vector3(), speed = new THREE.Vector3();
+                for (const p of members) {
+                    center.addScaledVector(p.position, p.userData.mass / mass);
+                    speed.addScaledVector(p.userData.velocity, p.userData.mass / mass);
+                }
+                speed.sub(findBody('sun').userData.velocity);
+                const d = body.userData, e = d.eccentricity, theta = d.initialAngle;
+                const target = orbitPosition(d, theta);
+                const mu = 1 + mass / planetData.sun.mass;
+                const expected = new THREE.Vector3(-Math.sin(theta), 0, e + Math.cos(theta))
+                    .multiplyScalar(Math.sqrt(mu/(d.distance*(1-e*e)))).applyQuaternion(d.orbitFrame);
+                errors.push([center.distanceTo(target), speed.distanceTo(expected)]);
+            }
+        }
+        errors;
+    `);
+    for (const [position, velocity] of errors) {
+        near(position, 0, 1e-11);
+        near(velocity, 0, 1e-15);
+    }
+});
+
+test('SI acceleration and potential use the same solar GM and Newtonian constant', () => {
+    const run = model();
+    const [acceleration, energy, mass] = run(`
+        earth.position.set(AU, 0, 0);
+        recomputeAccelerations();
+        [earth.userData.acceleration.magnitude()*METERS_PER_PIXEL/(TIME_UNIT_TO_DAYS*86400)**2,
+            calculateSystemEnergy().potential, earth.userData.mass]
+    `);
+    const gm = 1.3271244004127942e20;
+    near(acceleration / (gm / 149597870700**2), 1, 1e-13);
+    near(energy / (-gm * mass / 149597870700), 1, 1e-13);
+    near(mass * 6.67430e-11 / 3.98600435507e14, 1, 1e-13);
 });
 
 test('real-time mode uses the same increment for date and motion', () => {
@@ -124,6 +172,38 @@ test('modified attraction preserves action and reaction and matches potential', 
     }
 });
 
+test('edits change forces without resetting velocities or imparting impulses to other bodies', () => {
+    const run = model(['sun','earth','moon']);
+    run(`
+        document.getElementById = () => ({classList: {add() {}}});
+        updateFacts = refreshCatalog = () => {};
+        const moon = findBody('moon');
+        updatePhysics(0, 2);
+        const snapshot = () => planets.flatMap(p => {
+            const v = p.userData.velocity;
+            return [...p.position.toArray(), v.x, v.y, v.z];
+        });
+        const before = snapshot();
+        const a0 = star.userData.acceleration.magnitude();
+        applyPlanetParameters(star, 2, 1, 1);
+    `);
+    assert.deepEqual(run('snapshot()'), run('before'));
+    run('applyPlanetParameters(star, 2, 1, 1, .25)');
+    near(run('star.userData.acceleration.magnitude()/a0'), .25, 1e-13);
+    assert.deepEqual(run('snapshot()'), run('before'));
+    run('resetPlanetParameters(star); initPhysics(false); applyPhysicsParameters(2, 1, .5, 1)');
+    near(run('star.userData.acceleration.magnitude()/a0'), 2, 1e-13);
+    assert.deepEqual(run('snapshot()'), run('before'));
+    run(`
+        applyPlanetParameters(moon, 1, 1.1, 1);
+        const edited = snapshot();
+        applyPlanetParameters(earth, 1.5, .8, 1);
+        resetPlanetParameters(earth);
+        initPhysics(false);
+    `);
+    for (const change of run('snapshot().map((value, i) => value - edited[i])')) near(change, 0, 1e-14);
+});
+
 test('one year in the full system preserves energy and centre of mass', t => {
     const run = model(null);
     const [drift, displacement, days] = run(`(() => {
@@ -157,6 +237,45 @@ test('equal stars orbit the barycentre with full mutual gravity', () => {
     near(speed, 0.05, 1e-14);
     near(acceleration, 1 / 200 ** 2, 1e-14);
     near(momentum, 0, 1e-10);
+});
+
+test('non-contacting close binary stars follow the same force and potential as planets', () => {
+    const run = model(['sun']);
+    run(`
+        const twin = new THREE.Object3D();
+        twin.userData = { ...planetData.sun, key: 'star2' };
+        twin.position.x = 10;
+        planets.push(twin);
+        recomputeStarVelocities();
+        initPhysics();
+    `);
+    near(run('star.userData.acceleration.x'), .01, 1e-14);
+    near(run('star.userData.velocity.magnitude()**2'), .05, 1e-14);
+    near(run('calculateSystemEnergy().potential/calculateSystemEnergy().kinetic'), -2, 1e-12);
+    run('updatePhysics(0, TWO_PI*Math.sqrt(10**3/2)*TIME_UNIT_TO_DAYS)');
+    near(run('star.position.distanceTo(twin.position)'), 10, .001);
+});
+
+test('fast, non-colliding flyby resolves the transverse gravitational impulse', () => {
+    const run = model(['sun','venus','earth']);
+    const [delta, expected, elapsed] = run(`
+        removeBody(star);
+        const venus = findBody('venus');
+        venus.position.set(0,0,0);
+        earth.position.set(-1,.04,0);
+        venus.userData.velocity.set(0,0,0);
+        earth.userData.velocity.set(1,0,0);
+        initPhysics(false);
+        const mu = getOrbitalMu(earth.userData,venus.userData).mu;
+        const direction = () => earth.position.clone().sub(venus.position).normalize().x;
+        const initialX = direction();
+        updatePhysics(0, 2*TIME_UNIT_TO_DAYS);
+        // The x component of v × h / μ − r̂ is conserved, with h_z = −0.04.
+        [earth.userData.velocity.y - venus.userData.velocity.y,
+            (direction()-initialX)*mu/(-.04), currentTime/TIME_UNIT_TO_DAYS]
+    `);
+    near(elapsed, 2, 1e-12);
+    near(delta / expected, 1, .002);
 });
 
 test('10000x advances the full system through a 50 ms frame without dropping time', () => {
@@ -292,6 +411,35 @@ test('NSK epoch changes the orbits and rejects invalid calendar dates', () => {
     assert.equal(run("setEpoch('2200-01-01')"),false);
 });
 
+test('date and solar longitude set the season and local time independently of the current period', () => {
+    const run = model(null);
+    assert.equal(run("getPlanetSeason(earth)"), run("tr('Зима')"));
+    run(`
+        setEpoch('2025-07-01');
+        planets = [];
+        createBodies();
+        initPhysics();
+        selectedPlanet = findBody('earth');
+        recomputePlanetPeriods();
+    `);
+    assert.equal(run('getPlanetSeason(selectedPlanet)'), run("tr('Лето')"));
+    assert.equal(run('getDayNightInfo().timeLabel'), '00:00');
+    run('currentTime = 50; const local = getDayNightInfo().timeLabel; selectedPlanet.userData.currentPeriodDays /= 2');
+    assert.equal(run('getDayNightInfo().timeLabel'), run('local'));
+    run(`
+        showTrails = true;
+        updateEnhancedTrail(selectedPlanet, true);
+        removeBody(findBody('sun'));
+        refreshSystem();
+    `);
+    assert.equal(run('selectedPlanet.userData.dynamicOrbit.visible'), false);
+    assert.equal(run('getPlanetSeason(selectedPlanet)'), null);
+    assert.equal(run('getDayNightInfo()'), null);
+    assert.equal(run("getPlanetSeason(findBody('moon'))"), null);
+    assert.equal(run("getSolarDayLengthDays(findBody('moon'))"), null);
+    assert.ok(run("calculateOrbitEllipse(findBody('moon')).periodDays > 27"));
+});
+
 test('all Galilean moons stay bound to Jupiter', () => {
     const run = model(null);
     run('updatePhysics(0, 17)');
@@ -323,6 +471,22 @@ test('swept impact conserves scaled mass, linear momentum and material volume', 
     near(run('getInertialMass(star.userData)/mass'),1,1e-14);
     near(run('physicalRadiusKm(star.userData)**3/volume'),1,1e-14);
     for (const axis of ['px','py','pz']) near(run('after.'+axis+'/before.'+axis),1,1e-13);
+});
+
+test('a merger preserves the gravitational contribution with different attraction multipliers', () => {
+    const run = model(['sun','earth','moon']);
+    run(`
+        const moon = findBody('moon');
+        earth.userData.gravityScale = .4;
+        moon.userData.gravityScale = 2;
+        const total = getEffectiveMass(earth.userData) + getEffectiveMass(moon.userData);
+        moon.position.copy(earth.position);
+        initPhysics(false);
+        updatePhysics(0, .0001);
+    `);
+    assert.equal(run('planets.length'), 2);
+    near(run('getEffectiveMass(earth.userData) / total'), 1, 1e-14);
+    near(run('star.userData.acceleration.magnitude() * star.position.distanceToSquared(earth.position) * planetData.sun.mass / total'), 1, 1e-13);
 });
 
 test('impact time follows the accelerated Verlet drift even for grazing paths', () => {
@@ -431,4 +595,78 @@ test('shadow cones distinguish solar and lunar alignments from a miss', () => {
     assert.equal(run('moon.position.y=.1; eclipseGeometry(star,earth,moon)'),null);
     near(run('zoneBounds(4)[1]'),3.34,1e-12);
     near(run('bodyFacts(earth.userData).gravity'),9.82,.01);
+});
+
+test('Lagrange equilibria use inertial masses and independent attraction multipliers', () => {
+    const run = model();
+    const residuals = run(`
+        star.position.set(0,0,0);
+        earth.position.set(1,0,0);
+        star.userData.gravityScale = 1.5;
+        earth.userData.gravityScale = .75;
+        const m = earth.userData.mass/(earth.userData.mass + star.userData.mass);
+        lagrangePoints(star, earth).map(({x,y,z}) => {
+            const a = (1-m)*1.5 / Math.hypot(x,y,z)**3;
+            const b = m*.75 / Math.hypot(x-1,y,z)**3;
+            const omegaSquared = 1.5*.75;
+            return Math.hypot((x-m)*omegaSquared-a*x-b*(x-1),
+                y*(omegaSquared-a-b), z*(omegaSquared-a-b));
+        });
+    `);
+    assert.equal(residuals.length, 5);
+    for (const error of residuals) near(error, 0, 1e-10);
+    assert.equal(run('star.userData.gravityScale=.05; lagrangePoints(star,earth).length'), 3);
+    assert.equal(run('star.userData.gravityScale=0; lagrangePoints(star,earth).length'), 0);
+});
+
+test('an off-centre umbra can reach the limb even if its axis misses Earth', () => {
+    const run = model(['sun','earth','moon']);
+    run(`
+        const moon = findBody('moon');
+        star.position.set(0,0,0);
+        moon.position.set(AU,0,0);
+        const radius = meanRadiiKm.earth*1000/METERS_PER_PIXEL;
+        earth.position.set(AU+.7,1.01*radius,0);
+    `);
+    assert.equal(run('eclipseGeometry(star,moon,earth).kind'), 'Полное');
+    assert.equal(run('earth.position.y=1.05*radius; eclipseGeometry(star,moon,earth).kind'), 'Частичное');
+    assert.equal(run('earth.position.set(AU+.85,0,0); eclipseGeometry(star,moon,earth).kind'), 'Кольцеобразное');
+});
+
+test('elliptical and radial predictions end at first physical contact with the star', () => {
+    const run = model();
+    run(`
+        showTrails = true;
+        function radii() {
+            const line = earth.userData.dynamicOrbit;
+            const path = line.geometry.getAttribute('position');
+            return Array.from({ length: line.geometry.drawRange.count }, (_, i) =>
+                new THREE.Vector3().fromBufferAttribute(path, i).length());
+        }
+        const radius = (meanRadiiKm.sun + meanRadiiKm.earth) * 1000 / METERS_PER_PIXEL;
+        scalePlanetVelocity(earth,.05);
+        initPhysics(false);
+    `);
+    for (const radial of [false, true]) {
+        if (radial) run('earth.userData.velocity.set(0,0,0); star.userData.velocity.set(0,0,0); initPhysics(false)');
+        const path = run('radii()');
+        assert.ok(path.length > 1);
+        near(Math.min(...path), run('radius'), 1e-6);
+        near(path.at(-1), run('radius'), 1e-6);
+        assert.ok(path[0] > 290);
+    }
+});
+
+test('the escape prediction starts at the moving planet during fast playback', () => {
+    const run = model();
+    const gap = run(`
+        showTrails = true;
+        timeSpeed = 10000;
+        scalePlanetVelocity(earth, 2);
+        initPhysics(false);
+        for (let i = 0; i < 10; i++) updatePhysics(50);
+        const path = earth.userData.dynamicOrbit.geometry.getAttribute('position');
+        new THREE.Vector3().fromBufferAttribute(path, 0).distanceTo(earth.position.clone().sub(star.position));
+    `);
+    near(gap, 0, 1e-4);
 });
