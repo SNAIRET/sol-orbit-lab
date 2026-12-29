@@ -2,7 +2,7 @@
   <img src="assets/sol.svg" width="88" height="88" alt="SOL logo">
 </p>
 
-<h1 align="center">SOL — Orbit Lab</h1>
+<h1 align="center">SOL — Solar System Lab</h1>
 
 <p align="center">An interactive 3D Solar System simulator and virtual physics lab built with Three.js.</p>
 
